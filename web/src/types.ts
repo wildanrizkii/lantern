@@ -204,6 +204,21 @@ export interface TelegramLogEntry {
   message: string;
 }
 
+export interface NotificationSettings {
+  backup_success: boolean;
+  backup_failure: boolean;
+  soc_temp_alert: boolean;
+  soc_temp_threshold: number;
+  hdd_temp_alert: boolean;
+  hdd_temp_threshold: number;
+  emmc_disk_alert: boolean;
+  emmc_threshold: number;
+  hdd_unmounted_alert: boolean;
+  usb_reset_alert: boolean;
+  smart_error_alert: boolean;
+  vps_unreachable_alert: boolean;
+}
+
 export interface QuickLink {
   label: string;
   url: string;

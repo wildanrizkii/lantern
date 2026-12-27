@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import {
+  Bell,
   CalendarClock,
   CheckCircle2,
   Database,
@@ -23,11 +24,12 @@ import {
   YAxis,
 } from "recharts";
 import { toast } from "sonner";
-import type { BackupReport, TelegramLogEntry } from "../types";
+import type { BackupReport, NotificationSettings, TelegramLogEntry } from "../types";
 import { formatBytes } from "../types";
 import { AnimatedTabs, type TabItem } from "./ui/Tabs";
 import { Button } from "./ui/Button";
 import { Input } from "./ui/Input";
+import { Switch } from "./ui/Switch";
 
 type TierFilter = "all" | "daily" | "weekly";
 
@@ -40,6 +42,7 @@ const TIER_ITEMS: TabItem<TierFilter>[] = [
 interface Props {
   backups: BackupReport;
   notifications: TelegramLogEntry[];
+  notifSettings?: NotificationSettings;
   hddFreeBytes: number;
   isTriggering: boolean;
   onRunNow: () => void;
@@ -56,6 +59,7 @@ const PRESETS = [
 export function BackupsTab({
   backups,
   notifications,
+  notifSettings,
   hddFreeBytes,
   isTriggering,
   onRunNow,
@@ -64,11 +68,69 @@ export function BackupsTab({
   const [tier, setTier] = useState<TierFilter>("all");
   const [search, setSearch] = useState("");
   const [showConfig, setShowConfig] = useState(false);
+  const [showNotifConfig, setShowNotifConfig] = useState(false);
   const [onCalendar, setOnCalendar] = useState(backups.on_calendar || "*-*-* 00,12,18:00:00");
   const [dailyKeep, setDailyKeep] = useState(backups.daily_keep_days || 30);
   const [weeklyKeep, setWeeklyKeep] = useState(backups.weekly_keep_days || 84);
   const [saving, setSaving] = useState(false);
+  const [savingNotif, setSavingNotif] = useState(false);
+  const [sendingTest, setSendingTest] = useState(false);
   const [verifyingKey, setVerifyingKey] = useState<string | null>(null);
+  const [ns, setNs] = useState<NotificationSettings>(
+    notifSettings ?? {
+      backup_success: true,
+      backup_failure: true,
+      soc_temp_alert: true,
+      soc_temp_threshold: 70,
+      hdd_temp_alert: true,
+      hdd_temp_threshold: 45,
+      emmc_disk_alert: true,
+      emmc_threshold: 85,
+      hdd_unmounted_alert: true,
+      usb_reset_alert: true,
+      smart_error_alert: true,
+      vps_unreachable_alert: true,
+    }
+  );
+
+  useEffect(() => {
+    if (notifSettings) setNs(notifSettings);
+  }, [notifSettings]);
+
+  const saveNotifSettings = async (next: NotificationSettings) => {
+    setNs(next);
+    setSavingNotif(true);
+    try {
+      const res = await fetch("/api/notifications/settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(next),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error || "Failed to save notification settings");
+      toast.success("Telegram notification settings saved.");
+      onConfigSaved();
+    } catch (err) {
+      toast.error((err as Error).message);
+    } finally {
+      setSavingNotif(false);
+    }
+  };
+
+  const sendTestTelegram = async () => {
+    setSendingTest(true);
+    try {
+      const res = await fetch("/api/notifications/test", { method: "POST" });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error || "Failed to send test message");
+      toast.success("Test notification sent to Telegram.");
+      onConfigSaved();
+    } catch (err) {
+      toast.error((err as Error).message);
+    } finally {
+      setSendingTest(false);
+    }
+  };
 
   useEffect(() => {
     setOnCalendar(backups.on_calendar || "*-*-* 00,12,18:00:00");
@@ -407,10 +469,94 @@ export function BackupsTab({
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <section className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4">
-          <h3 className="mb-2 flex items-center gap-2 text-sm font-semibold">
-            <Send aria-hidden="true" className="h-4 w-4 text-[var(--accent)]" />
-            Telegram Notification Log
-          </h3>
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <h3 className="flex items-center gap-2 text-sm font-semibold">
+              <Send aria-hidden="true" className="h-4 w-4 text-[var(--accent)]" />
+              Telegram Notification Log
+            </h3>
+            <div className="flex items-center gap-1.5">
+              <Button variant="secondary" size="sm" onClick={() => setShowNotifConfig((v) => !v)}>
+                <Bell aria-hidden="true" className="h-3.5 w-3.5" />
+                {showNotifConfig ? "Hide Rules" : "Manage Alerts"}
+              </Button>
+              <Button variant="secondary" size="sm" disabled={sendingTest} onClick={sendTestTelegram}>
+                <Send aria-hidden="true" className="h-3.5 w-3.5" />
+                {sendingTest ? "Sending..." : "Test"}
+              </Button>
+            </div>
+          </div>
+
+          {showNotifConfig && (
+            <div className="mb-3 space-y-2.5 rounded-lg border border-[var(--border)] bg-[var(--surface-muted)]/60 p-3 text-xs">
+              <p className="text-[var(--fg-muted)]">
+                Watchdog checks run every 5 minutes with a 1-hour cooldown per alert type.
+              </p>
+              <NotifRow
+                label="Backup succeeded"
+                checked={ns.backup_success}
+                disabled={savingNotif}
+                onChange={(v) => saveNotifSettings({ ...ns, backup_success: v })}
+              />
+              <NotifRow
+                label="Backup failed / aborted"
+                checked={ns.backup_failure}
+                disabled={savingNotif}
+                onChange={(v) => saveNotifSettings({ ...ns, backup_failure: v })}
+              />
+              <NotifRow
+                label="SoC temperature alert (°C)"
+                checked={ns.soc_temp_alert}
+                disabled={savingNotif}
+                threshold={ns.soc_temp_threshold}
+                onThresholdChange={(val) => setNs({ ...ns, soc_temp_threshold: val })}
+                onThresholdBlur={() => saveNotifSettings(ns)}
+                onChange={(v) => saveNotifSettings({ ...ns, soc_temp_alert: v })}
+              />
+              <NotifRow
+                label="HDD temperature alert (°C)"
+                checked={ns.hdd_temp_alert}
+                disabled={savingNotif}
+                threshold={ns.hdd_temp_threshold}
+                onThresholdChange={(val) => setNs({ ...ns, hdd_temp_threshold: val })}
+                onThresholdBlur={() => saveNotifSettings(ns)}
+                onChange={(v) => saveNotifSettings({ ...ns, hdd_temp_alert: v })}
+              />
+              <NotifRow
+                label="eMMC usage alert (%)"
+                checked={ns.emmc_disk_alert}
+                disabled={savingNotif}
+                threshold={ns.emmc_threshold}
+                onThresholdChange={(val) => setNs({ ...ns, emmc_threshold: val })}
+                onThresholdBlur={() => saveNotifSettings(ns)}
+                onChange={(v) => saveNotifSettings({ ...ns, emmc_disk_alert: v })}
+              />
+              <NotifRow
+                label="/mnt/storage unmounted or read-only"
+                checked={ns.hdd_unmounted_alert}
+                disabled={savingNotif}
+                onChange={(v) => saveNotifSettings({ ...ns, hdd_unmounted_alert: v })}
+              />
+              <NotifRow
+                label="USB reset / I/O error detected"
+                checked={ns.usb_reset_alert}
+                disabled={savingNotif}
+                onChange={(v) => saveNotifSettings({ ...ns, usb_reset_alert: v })}
+              />
+              <NotifRow
+                label="SMART bad-sector counter > 0"
+                checked={ns.smart_error_alert}
+                disabled={savingNotif}
+                onChange={(v) => saveNotifSettings({ ...ns, smart_error_alert: v })}
+              />
+              <NotifRow
+                label="VPS unreachable"
+                checked={ns.vps_unreachable_alert}
+                disabled={savingNotif}
+                onChange={(v) => saveNotifSettings({ ...ns, vps_unreachable_alert: v })}
+              />
+            </div>
+          )}
+
           {notifications.length === 0 ? (
             <p className="text-xs text-[var(--fg-muted)]">
               No notifications logged yet in <code>/mnt/storage/backups/logs/telegram.log</code>.
@@ -442,6 +588,43 @@ export function BackupsTab({
             {backups.logs.length > 0 ? backups.logs.join("\n") : "No backup logs recorded yet."}
           </pre>
         </section>
+      </div>
+    </div>
+  );
+}
+
+function NotifRow({
+  label,
+  checked,
+  disabled,
+  threshold,
+  onThresholdChange,
+  onThresholdBlur,
+  onChange,
+}: {
+  label: string;
+  checked: boolean;
+  disabled?: boolean;
+  threshold?: number;
+  onThresholdChange?: (val: number) => void;
+  onThresholdBlur?: () => void;
+  onChange: (checked: boolean) => void;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-3 py-0.5">
+      <span className="text-[var(--fg)]">{label}</span>
+      <div className="flex items-center gap-2">
+        {threshold !== undefined && onThresholdChange && (
+          <Input
+            type="number"
+            value={threshold}
+            onChange={(e) => onThresholdChange(Number(e.target.value))}
+            onBlur={onThresholdBlur}
+            aria-label={label}
+            className="min-h-[28px] w-16 px-2 text-right"
+          />
+        )}
+        <Switch checked={checked} onCheckedChange={onChange} ariaLabel={label} disabled={disabled} />
       </div>
     </div>
   );

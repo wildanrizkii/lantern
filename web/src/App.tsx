@@ -25,6 +25,7 @@ import type {
   AuthStatus,
   BackupReport,
   HistoryPoint,
+  NotificationSettings,
   SmartReport,
   SystemOverview,
   TelegramLogEntry,
@@ -130,6 +131,13 @@ export default function App() {
     queryFn: ({ signal }) => fetchJSON<TelegramLogEntry[]>("/api/notifications", signal),
     enabled: canFetch,
     refetchInterval: refreshMs ? 30000 : false,
+  });
+
+  const notifSettingsQ = useQuery({
+    queryKey: ["notification-settings"],
+    queryFn: ({ signal }) => fetchJSON<NotificationSettings>("/api/notifications/settings", signal),
+    enabled: canFetch,
+    staleTime: 30000,
   });
 
   const auditQ = useQuery({
@@ -329,11 +337,14 @@ export default function App() {
             <BackupsTab
               backups={backupsQ.data}
               notifications={notifQ.data ?? []}
+              notifSettings={notifSettingsQ.data}
               hddFreeBytes={hddFreeBytes}
               isTriggering={triggerMutation.isPending}
               onRunNow={() => triggerMutation.mutate()}
               onConfigSaved={() => {
                 queryClient.invalidateQueries({ queryKey: ["backups"] });
+                queryClient.invalidateQueries({ queryKey: ["notification-settings"] });
+                queryClient.invalidateQueries({ queryKey: ["notifications"] });
                 queryClient.invalidateQueries({ queryKey: ["audit"] });
               }}
             />

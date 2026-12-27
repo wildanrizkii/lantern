@@ -59,10 +59,12 @@ func main() {
 	cookieSecure := envOr("PANEL_COOKIE_SECURE", "0") == "1"
 	security := NewSecurityManager(panelPassword, filepath.Join(dataDir, "audit.json"), cookieSecure)
 	collector := NewCollector(cfg)
+	notifier := NewNotifier(cfg, collector)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go collector.Start(ctx)
+	go notifier.Start(ctx)
 
 	mux := http.NewServeMux()
 
@@ -252,6 +254,36 @@ func main() {
 
 	mux.HandleFunc("GET /api/notifications", guard(func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, collector.GetTelegramLogs())
+	}))
+
+	mux.HandleFunc("GET /api/notifications/settings", guard(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, notifier.GetSettings())
+	}))
+
+	mux.HandleFunc("POST /api/notifications/settings", guard(func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, 8192)
+		var body NotificationSettings
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid payload"})
+			return
+		}
+		if err := notifier.SaveSettings(body); err != nil {
+			security.RecordAudit(r, "notif_settings", "fail", err.Error())
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		security.RecordAudit(r, "notif_settings", "ok", "Updated Telegram notification settings")
+		writeJSON(w, http.StatusOK, notifier.GetSettings())
+	}))
+
+	mux.HandleFunc("POST /api/notifications/test", guard(func(w http.ResponseWriter, r *http.Request) {
+		if err := notifier.Send("test", "lantern test notification: Telegram delivery is working."); err != nil {
+			security.RecordAudit(r, "notif_test", "fail", err.Error())
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		security.RecordAudit(r, "notif_test", "ok", "Sent Telegram test notification")
+		writeJSON(w, http.StatusOK, map[string]string{"status": "sent"})
 	}))
 
 	mux.HandleFunc("GET /api/audit", guard(func(w http.ResponseWriter, r *http.Request) {

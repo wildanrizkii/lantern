@@ -27,6 +27,7 @@ type NotificationSettings struct {
 	USBResetAlert       bool `json:"usb_reset_alert"`
 	SmartErrorAlert     bool `json:"smart_error_alert"`
 	VPSUnreachableAlert bool `json:"vps_unreachable_alert"`
+	NodeOfflineAlert    bool `json:"node_offline_alert"`
 }
 
 func defaultNotificationSettings() NotificationSettings {
@@ -43,12 +44,14 @@ func defaultNotificationSettings() NotificationSettings {
 		USBResetAlert:       true,
 		SmartErrorAlert:     true,
 		VPSUnreachableAlert: true,
+		NodeOfflineAlert:    true,
 	}
 }
 
 type Notifier struct {
 	cfg           Config
 	collector     *Collector
+	nodeStore     *NodeStore
 	settingsPath  string
 	mu            sync.Mutex
 	settings      NotificationSettings
@@ -56,10 +59,11 @@ type Notifier struct {
 	lastUSBResets int
 }
 
-func NewNotifier(cfg Config, collector *Collector) *Notifier {
+func NewNotifier(cfg Config, collector *Collector, nodeStore *NodeStore) *Notifier {
 	n := &Notifier{
 		cfg:           cfg,
 		collector:     collector,
+		nodeStore:     nodeStore,
 		settingsPath:  filepath.Join(cfg.DataDir, "notifications.json"),
 		settings:      defaultNotificationSettings(),
 		lastAlertTime: make(map[string]time.Time),
@@ -290,6 +294,14 @@ func (n *Notifier) evaluate() {
 		vc := n.collector.readVPSCheck()
 		if vc.Host != ":" && !vc.Reachable {
 			n.fireAlert("vps_down", fmt.Sprintf("ALERT: %s cannot reach VPS %s (%s)", ov.Hostname, vc.Host, vc.Error))
+		}
+	}
+
+	if s.NodeOfflineAlert && n.nodeStore != nil {
+		for _, node := range n.nodeStore.ListNodes(ov) {
+			if !node.IsLocal && !node.LastSeen.IsZero() && node.Status == "offline" {
+				n.fireAlert("node_offline_"+node.ID, fmt.Sprintf("ALERT: Remote node '%s' (%s) is offline (last seen %s)", node.Name, node.ID, node.LastSeen.Format("15:04:05")))
+			}
 		}
 	}
 }

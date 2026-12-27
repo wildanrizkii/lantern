@@ -17,6 +17,7 @@ import { SmartTab } from "./components/SmartTab";
 import { BackupsTab } from "./components/BackupsTab";
 import { AuditTab } from "./components/AuditTab";
 import { LoginScreen } from "./components/LoginScreen";
+import { NodesBar } from "./components/NodesBar";
 import { AnimatedTabs, type TabItem } from "./components/ui/Tabs";
 import { Button } from "./components/ui/Button";
 import { Select } from "./components/ui/Select";
@@ -25,6 +26,7 @@ import type {
   AuthStatus,
   BackupReport,
   HistoryPoint,
+  NodeSummary,
   NotificationSettings,
   SmartReport,
   SystemOverview,
@@ -66,6 +68,7 @@ async function fetchJSON<T>(url: string, signal?: AbortSignal): Promise<T> {
 
 export default function App() {
   const [tab, setTab] = useState<Tab>(getInitialTab);
+  const [selectedNode, setSelectedNode] = useState<string>("local");
   const [range, setRange] = useState<"1h" | "6h" | "24h">("24h");
   const [refreshMs, setRefreshMs] = useState<RefreshMs>(5000);
   const [dark, setDark] = useState(true);
@@ -98,16 +101,23 @@ export default function App() {
 
   const canFetch = authQ.data?.authenticated === true;
 
+  const nodesQ = useQuery({
+    queryKey: ["nodes"],
+    queryFn: ({ signal }) => fetchJSON<NodeSummary[]>("/api/nodes", signal),
+    enabled: canFetch,
+    refetchInterval: refreshMs ? 15000 : false,
+  });
+
   const overviewQ = useQuery({
-    queryKey: ["overview"],
-    queryFn: ({ signal }) => fetchJSON<SystemOverview>("/api/overview", signal),
+    queryKey: ["overview", selectedNode],
+    queryFn: ({ signal }) => fetchJSON<SystemOverview>(`/api/overview?node=${encodeURIComponent(selectedNode)}`, signal),
     enabled: canFetch,
     refetchInterval: refreshMs || false,
   });
 
   const historyQ = useQuery({
-    queryKey: ["history", range],
-    queryFn: ({ signal }) => fetchJSON<HistoryPoint[]>(`/api/history?range=${range}`, signal),
+    queryKey: ["history", selectedNode, range],
+    queryFn: ({ signal }) => fetchJSON<HistoryPoint[]>(`/api/history?node=${encodeURIComponent(selectedNode)}&range=${range}`, signal),
     enabled: canFetch,
     refetchInterval: refreshMs ? Math.max(refreshMs * 2, 15000) : false,
   });
@@ -316,14 +326,31 @@ export default function App() {
         )}
 
         <div key={tab} className="tab-panel-enter">
-          {tab === "overview" && overviewQ.data && (
-            <OverviewTab
-              overview={overviewQ.data}
-              history={historyQ.data ?? []}
-              range={range}
-              onRangeChange={setRange}
-              onRefresh={() => queryClient.invalidateQueries({ queryKey: ["overview"] })}
-            />
+          {tab === "overview" && (
+            <div className="space-y-4">
+              <NodesBar
+                nodes={nodesQ.data ?? [{ id: "local", name: overviewQ.data?.hostname ?? "b860h-server", is_local: true, status: "online", last_seen: "" }]}
+                selectedNode={selectedNode}
+                onSelectNode={setSelectedNode}
+                onNodesChanged={() => {
+                  queryClient.invalidateQueries({ queryKey: ["nodes"] });
+                  queryClient.invalidateQueries({ queryKey: ["audit"] });
+                }}
+              />
+              {overviewQ.data ? (
+                <OverviewTab
+                  overview={overviewQ.data}
+                  history={historyQ.data ?? []}
+                  range={range}
+                  onRangeChange={setRange}
+                  onRefresh={() => queryClient.invalidateQueries({ queryKey: ["overview", selectedNode] })}
+                />
+              ) : overviewQ.isError ? (
+                <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-8 text-center text-sm text-[var(--fg-muted)]">
+                  Waiting for the first heartbeat from <code className="font-mono">{selectedNode}</code>.
+                </div>
+              ) : null}
+            </div>
           )}
           {tab === "smart" && smartQ.data && (
             <SmartTab

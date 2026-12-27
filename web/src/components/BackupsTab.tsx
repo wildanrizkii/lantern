@@ -90,6 +90,7 @@ export function BackupsTab({
       usb_reset_alert: true,
       smart_error_alert: true,
       vps_unreachable_alert: true,
+      node_offline_alert: true,
     }
   );
 
@@ -553,6 +554,12 @@ export function BackupsTab({
                 checked={ns.vps_unreachable_alert}
                 disabled={savingNotif}
                 onChange={(v) => saveNotifSettings({ ...ns, vps_unreachable_alert: v })}
+              />
+              <NotifRow
+                label="Remote node offline (>3 min)"
+                checked={ns.node_offline_alert}
+                disabled={savingNotif}
+                onChange={(v) => saveNotifSettings({ ...ns, node_offline_alert: v })}
               />
             </div>
           )}

@@ -37,15 +37,20 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Cross-compile ARM64 static binary
+      - name: Cross-compile ARM64 and AMD64 static binaries
         env:
-          GOOS: linux
-          GOARCH: arm64
           CGO_ENABLED: "0"
         run: |
           mkdir -p dist
-          go build -trimpath -ldflags="-s -w" -o dist/b860h-panel-linux-arm64 .
-          ls -lh dist/b860h-panel-linux-arm64
+          GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o dist/b860h-panel-linux-arm64 .
+          GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/lantern-agent-linux-amd64 .
+          ls -lh dist/
+
+      - name: Upload AMD64 agent artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lantern-agent-linux-amd64
+          path: dist/lantern-agent-linux-amd64
 
       - name: Connect to Tailscale
         uses: tailscale/github-action@v3

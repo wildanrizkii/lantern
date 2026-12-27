@@ -4,6 +4,7 @@ import (
 	"context"
 	"embed"
 	"encoding/json"
+	"flag"
 	"io/fs"
 	"log"
 	"net/http"
@@ -36,6 +37,17 @@ func envInt(key string, fallback int) int {
 }
 
 func main() {
+	mode := flag.String("mode", envOr("LANTERN_MODE", "hub"), "run mode: hub or agent")
+	flag.Parse()
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	if strings.EqualFold(*mode, "agent") {
+		runAgent(ctx)
+		return
+	}
+
 	dataDir := envOr("PANEL_DATA_DIR", "/mnt/storage/apps/b860h-panel")
 	cfg := Config{
 		ListenAddr:  envOr("PANEL_ADDR", ":8095"),
@@ -59,10 +71,9 @@ func main() {
 	cookieSecure := envOr("PANEL_COOKIE_SECURE", "0") == "1"
 	security := NewSecurityManager(panelPassword, filepath.Join(dataDir, "audit.json"), cookieSecure)
 	collector := NewCollector(cfg)
-	notifier := NewNotifier(cfg, collector)
+	nodeStore := NewNodeStore(dataDir)
+	notifier := NewNotifier(cfg, collector, nodeStore)
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	go collector.Start(ctx)
 	go notifier.Start(ctx)
 
@@ -121,8 +132,77 @@ func main() {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 
+	// Agent ingest endpoint (uses per-node Bearer token, no browser Origin required)
+	mux.HandleFunc("POST /api/agents/report", func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, 65536)
+		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		var payload AgentReportPayload
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid payload"})
+			return
+		}
+		if err := nodeStore.VerifyAndIngest(payload.NodeID, token, payload.Overview); err != nil {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]string{"status": "ok"})
+	})
+
+	// Multi-server node management endpoints
+	mux.HandleFunc("GET /api/nodes", guard(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, nodeStore.ListNodes(collector.GetOverview()))
+	}))
+
+	mux.HandleFunc("POST /api/nodes", guard(func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, 4096)
+		var body struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid payload"})
+			return
+		}
+		rec, token, err := nodeStore.CreateNode(body.ID, body.Name)
+		if err != nil {
+			security.RecordAudit(r, "node_create", "fail", err.Error())
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		security.RecordAudit(r, "node_create", "ok", "Created remote node "+rec.ID)
+		writeJSON(w, http.StatusCreated, map[string]any{
+			"id":    rec.ID,
+			"name":  rec.Name,
+			"token": token,
+		})
+	}))
+
+	mux.HandleFunc("DELETE /api/nodes/{id}", guard(func(w http.ResponseWriter, r *http.Request) {
+		if !isSameOrigin(r) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "origin not allowed"})
+			return
+		}
+		id := r.PathValue("id")
+		if err := nodeStore.DeleteNode(id); err != nil {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+			return
+		}
+		security.RecordAudit(r, "node_delete", "ok", "Removed remote node "+id)
+		writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+	}))
+
 	// Protected API endpoints
 	mux.HandleFunc("GET /api/overview", guard(func(w http.ResponseWriter, r *http.Request) {
+		nodeID := strings.TrimSpace(r.URL.Query().Get("node"))
+		if nodeID != "" && nodeID != "local" {
+			ov, ok := nodeStore.GetOverview(nodeID)
+			if !ok {
+				writeJSON(w, http.StatusNotFound, map[string]string{"error": "waiting for first agent report"})
+				return
+			}
+			writeJSON(w, http.StatusOK, ov)
+			return
+		}
 		writeJSON(w, http.StatusOK, collector.GetOverview())
 	}))
 
@@ -130,6 +210,11 @@ func main() {
 		rng := r.URL.Query().Get("range")
 		if rng == "" {
 			rng = "24h"
+		}
+		nodeID := strings.TrimSpace(r.URL.Query().Get("node"))
+		if nodeID != "" && nodeID != "local" {
+			writeJSON(w, http.StatusOK, nodeStore.GetHistory(nodeID, rng))
+			return
 		}
 		writeJSON(w, http.StatusOK, collector.GetHistory(rng))
 	}))

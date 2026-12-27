@@ -204,6 +204,18 @@ export interface TelegramLogEntry {
   message: string;
 }
 
+export interface NodeSummary {
+  id: string;
+  name: string;
+  is_local: boolean;
+  status: "online" | "stale" | "offline";
+  last_seen: string;
+  os?: string;
+  arch?: string;
+  cpu_percent?: number;
+  mem_percent?: number;
+}
+
 export interface NotificationSettings {
   backup_success: boolean;
   backup_failure: boolean;
@@ -217,6 +229,7 @@ export interface NotificationSettings {
   usb_reset_alert: boolean;
   smart_error_alert: boolean;
   vps_unreachable_alert: boolean;
+  node_offline_alert: boolean;
 }
 
 export interface QuickLink {

@@ -75,6 +75,14 @@ async function fetchJSON<T>(url: string, signal?: AbortSignal): Promise<T> {
 export default function App() {
   const [tab, setTab] = useState<Tab>(getInitialTab);
   const [selectedNode, setSelectedNode] = useState<string>("local");
+  const [cachedNames, setCachedNames] = useState<Record<string, string>>(() => {
+    try {
+      const raw = localStorage.getItem("lantern_node_names");
+      return raw ? (JSON.parse(raw) as Record<string, string>) : {};
+    } catch {
+      return {};
+    }
+  });
   const [issuedTokens, setIssuedTokens] = useState<Record<string, string>>({});
   const [rotatingPending, setRotatingPending] = useState(false);
   const [range, setRange] = useState<"1h" | "6h" | "24h">("24h");
@@ -234,11 +242,33 @@ export default function App() {
     );
   }
 
+  useEffect(() => {
+    if (!nodesQ.data) return;
+    setCachedNames((prev) => {
+      const next = { ...prev };
+      let changed = false;
+      for (const n of nodesQ.data) {
+        if (next[n.id] !== n.name) {
+          next[n.id] = n.name;
+          changed = true;
+        }
+      }
+      if (changed) {
+        try {
+          localStorage.setItem("lantern_node_names", JSON.stringify(next));
+        } catch {
+          // ignore storage quota errors
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [nodesQ.data]);
+
   const activeNodeObj = nodesQ.data?.find((n) => n.id === selectedNode);
   const headerTitle =
-    selectedNode === "local"
-      ? activeNodeObj?.name ?? overviewQ.data?.hostname ?? "b860h-server"
-      : activeNodeObj?.name ?? selectedNode;
+    activeNodeObj?.name ??
+    cachedNames[selectedNode] ??
+    (selectedNode === "local" ? overviewQ.data?.hostname ?? "b860h-server" : selectedNode);
 
   const isDemo = overviewQ.data?.demo_mode;
   const hddFreeBytes =

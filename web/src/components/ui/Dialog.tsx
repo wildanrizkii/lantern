@@ -23,7 +23,7 @@ export function DialogContent({
         )}
         {...props}
       >
-        <div className="flex items-center justify-between border-b border-[var(--border)] px-4 py-3">
+        <div className="flex items-center justify-between px-4 pt-4 pb-1">
           <DialogPrimitive.Title className="flex items-center gap-2 text-sm font-semibold">
             {title}
           </DialogPrimitive.Title>

@@ -127,6 +127,28 @@ export default function App() {
     refetchInterval: refreshMs ? 15000 : false,
   });
 
+  useEffect(() => {
+    if (!nodesQ.data) return;
+    setCachedNames((prev) => {
+      const next = { ...prev };
+      let changed = false;
+      for (const n of nodesQ.data) {
+        if (next[n.id] !== n.name) {
+          next[n.id] = n.name;
+          changed = true;
+        }
+      }
+      if (changed) {
+        try {
+          localStorage.setItem("lantern_node_names", JSON.stringify(next));
+        } catch {
+          // ignore storage quota errors
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [nodesQ.data]);
+
   const overviewQ = useQuery({
     queryKey: ["overview", selectedNode],
     queryFn: ({ signal }) => fetchJSON<SystemOverview>(`/api/overview?node=${encodeURIComponent(selectedNode)}`, signal),
@@ -241,28 +263,6 @@ export default function App() {
       />
     );
   }
-
-  useEffect(() => {
-    if (!nodesQ.data) return;
-    setCachedNames((prev) => {
-      const next = { ...prev };
-      let changed = false;
-      for (const n of nodesQ.data) {
-        if (next[n.id] !== n.name) {
-          next[n.id] = n.name;
-          changed = true;
-        }
-      }
-      if (changed) {
-        try {
-          localStorage.setItem("lantern_node_names", JSON.stringify(next));
-        } catch {
-          // ignore storage quota errors
-        }
-      }
-      return changed ? next : prev;
-    });
-  }, [nodesQ.data]);
 
   const activeNodeObj = nodesQ.data?.find((n) => n.id === selectedNode);
   const headerTitle =

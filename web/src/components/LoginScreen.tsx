@@ -40,14 +40,17 @@ export function LoginScreen({ onSuccess }: Props) {
   return (
     <div className="flex min-h-screen items-center justify-center bg-[var(--bg)] px-4 text-[var(--fg)]">
       <div className="w-full max-w-sm rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 shadow-xl">
-        <div className="mb-5 flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-teal-500/15 text-[var(--accent)]">
-            <LanternLogo className="h-6 w-6" />
+        <div className="mb-6 flex flex-col items-center text-center">
+          <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-teal-500/12 text-[var(--accent)] ring-1 ring-[var(--accent)]/20">
+            <LanternLogo className="h-7 w-7" />
           </div>
-          <div>
-            <h1 className="text-base font-bold tracking-tight">b860h-server</h1>
-            <p className="text-xs text-[var(--fg-muted)]">Enter your panel password or PIN</p>
-          </div>
+          <h1
+            style={{ fontFamily: '"Bahnschrift", "Avenir Next", "Segoe UI", system-ui, sans-serif' }}
+            className="text-2xl font-semibold tracking-[0.06em] text-[var(--fg)]"
+          >
+            lantern<span className="text-amber-500">.</span>
+          </h1>
+          <p className="mt-1 text-xs text-[var(--fg-muted)]">Enter your password or PIN to continue</p>
         </div>
 
         <form onSubmit={submit} className="space-y-4">

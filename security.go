@@ -121,6 +121,48 @@ func (sm *SecurityManager) RecordAudit(r *http.Request, action, status, details 
 	sm.mu.Unlock()
 }
 
+type PaginatedAudit struct {
+	Items      []AuditEntry `json:"items"`
+	Total      int          `json:"total"`
+	Page       int          `json:"page"`
+	Limit      int          `json:"limit"`
+	TotalPages int          `json:"total_pages"`
+}
+
+func (sm *SecurityManager) GetAuditPage(page, limit int) PaginatedAudit {
+	if limit < 1 {
+		limit = 20
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	total := len(sm.audit)
+	totalPages := (total + limit - 1) / limit
+	if totalPages < 1 {
+		totalPages = 1
+	}
+	if page < 1 {
+		page = 1
+	}
+	if page > totalPages {
+		page = totalPages
+	}
+	out := make([]AuditEntry, 0, limit)
+	startIdx := total - 1 - (page-1)*limit
+	for i := startIdx; i >= 0 && len(out) < limit; i-- {
+		out = append(out, sm.audit[i])
+	}
+	return PaginatedAudit{
+		Items:      out,
+		Total:      total,
+		Page:       page,
+		Limit:      limit,
+		TotalPages: totalPages,
+	}
+}
+
 func (sm *SecurityManager) GetAudit() []AuditEntry {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()

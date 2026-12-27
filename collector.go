@@ -1600,11 +1600,57 @@ func (c *Collector) VerifyBackup(tier, name string) (bool, string) {
 	return true, fmt.Sprintf("VALID: %s lolos uji integritas zstd", base)
 }
 
+type PaginatedTelegramLogs struct {
+	Items      []TelegramLogEntry `json:"items"`
+	Total      int                `json:"total"`
+	Page       int                `json:"page"`
+	Limit      int                `json:"limit"`
+	TotalPages int                `json:"total_pages"`
+}
+
+func (c *Collector) GetTelegramLogsPage(page, limit int) PaginatedTelegramLogs {
+	if limit < 1 {
+		limit = 10
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	all := c.GetTelegramLogs()
+	total := len(all)
+	totalPages := (total + limit - 1) / limit
+	if totalPages < 1 {
+		totalPages = 1
+	}
+	if page < 1 {
+		page = 1
+	}
+	if page > totalPages {
+		page = totalPages
+	}
+	start := (page - 1) * limit
+	if start > total {
+		start = total
+	}
+	end := start + limit
+	if end > total {
+		end = total
+	}
+	items := make([]TelegramLogEntry, 0, end-start)
+	items = append(items, all[start:end]...)
+	return PaginatedTelegramLogs{
+		Items:      items,
+		Total:      total,
+		Page:       page,
+		Limit:      limit,
+		TotalPages: totalPages,
+	}
+}
+
 func (c *Collector) GetTelegramLogs() []TelegramLogEntry {
 	if runtime.GOOS != "linux" {
 		return demoTelegramLogs()
 	}
-	lines := readLastLines(c.cfg.TelegramLog, 50)
+	lines := readLastLines(c.cfg.TelegramLog, 500)
 	var out []TelegramLogEntry
 	for i := len(lines) - 1; i >= 0; i-- {
 		line := strings.TrimSpace(lines[i])

@@ -24,12 +24,14 @@ import {
   YAxis,
 } from "recharts";
 import { toast } from "sonner";
-import type { BackupReport, NotificationSettings, TelegramLogEntry } from "../types";
+import type { BackupReport, NotificationSettings, PaginatedResult, TelegramLogEntry } from "../types";
 import { formatBytes } from "../types";
 import { AnimatedTabs, type TabItem } from "./ui/Tabs";
 import { Button } from "./ui/Button";
 import { Input } from "./ui/Input";
 import { Switch } from "./ui/Switch";
+import { Pagination } from "./ui/Pagination";
+import { TableSkeleton } from "./ui/Skeleton";
 
 type TierFilter = "all" | "daily" | "weekly";
 
@@ -41,7 +43,10 @@ const TIER_ITEMS: TabItem<TierFilter>[] = [
 
 interface Props {
   backups: BackupReport;
-  notifications: TelegramLogEntry[];
+  notifications?: PaginatedResult<TelegramLogEntry>;
+  notifLoading?: boolean;
+  notifFetching?: boolean;
+  onNotifPageChange: (page: number) => void;
   notifSettings?: NotificationSettings;
   hddFreeBytes: number;
   isTriggering: boolean;
@@ -59,12 +64,16 @@ const PRESETS = [
 export function BackupsTab({
   backups,
   notifications,
+  notifLoading,
+  notifFetching,
+  onNotifPageChange,
   notifSettings,
   hddFreeBytes,
   isTriggering,
   onRunNow,
   onConfigSaved,
 }: Props) {
+  const notifItems = notifications?.items ?? [];
   const [tier, setTier] = useState<TierFilter>("all");
   const [search, setSearch] = useState("");
   const [showConfig, setShowConfig] = useState(false);
@@ -564,14 +573,16 @@ export function BackupsTab({
             </div>
           )}
 
-          {notifications.length === 0 ? (
+          {notifLoading ? (
+            <TableSkeleton rows={4} />
+          ) : notifItems.length === 0 ? (
             <p className="text-xs text-[var(--fg-muted)]">
               No notifications logged yet in <code>/mnt/storage/backups/logs/telegram.log</code>.
             </p>
           ) : (
-            <div className="max-h-56 space-y-2 overflow-auto">
-              {notifications.map((n, i) => (
-                <div key={i} className="rounded-lg border border-[var(--border)] bg-[var(--surface-muted)]/60 p-2.5 text-xs">
+            <div className={`max-h-72 space-y-2 overflow-auto transition-opacity ${notifFetching ? "opacity-75" : "opacity-100"}`}>
+              {notifItems.map((n, i) => (
+                <div key={`${n.time}-${i}`} className="rounded-lg border border-[var(--border)] bg-[var(--surface-muted)]/60 p-2.5 text-xs">
                   <div className="flex items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1 font-medium text-emerald-700 dark:text-emerald-300">
                       <CheckCircle2 aria-hidden="true" className="h-3.5 w-3.5" />
@@ -583,6 +594,15 @@ export function BackupsTab({
                 </div>
               ))}
             </div>
+          )}
+          {notifications && (
+            <Pagination
+              page={notifications.page}
+              totalPages={notifications.total_pages}
+              total={notifications.total}
+              isFetching={notifFetching}
+              onPageChange={onNotifPageChange}
+            />
           )}
         </section>
 

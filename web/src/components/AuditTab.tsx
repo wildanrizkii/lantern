@@ -1,13 +1,20 @@
 import { AlertTriangle, CheckCircle2, Lock, ShieldCheck } from "lucide-react";
-import type { AuditEntry } from "../types";
+import type { AuditEntry, PaginatedResult } from "../types";
+import { Pagination } from "./ui/Pagination";
+import { TableSkeleton } from "./ui/Skeleton";
 
 interface Props {
-  entries: AuditEntry[];
+  data?: PaginatedResult<AuditEntry>;
   authEnabled: boolean;
   loading?: boolean;
+  isFetching?: boolean;
+  onPageChange: (page: number) => void;
 }
 
-export function AuditTab({ entries, authEnabled, loading }: Props) {
+export function AuditTab({ data, authEnabled, loading, isFetching, onPageChange }: Props) {
+  const entries = data?.items ?? [];
+  const total = data?.total ?? 0;
+
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -39,7 +46,7 @@ export function AuditTab({ entries, authEnabled, loading }: Props) {
 
         <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4">
           <div className="text-xs text-[var(--fg-muted)]">Audit Records</div>
-          <div className="mt-1.5 text-2xl font-bold tabular-nums">{entries.length}</div>
+          <div className="mt-1.5 text-2xl font-bold tabular-nums">{total}</div>
           <p className="mt-1 text-xs text-[var(--fg-muted)]">
             Rolling log of the latest 200 sensitive actions.
           </p>
@@ -49,13 +56,13 @@ export function AuditTab({ entries, authEnabled, loading }: Props) {
       <section className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4">
         <h2 className="mb-3 text-sm font-semibold">Sensitive Action Audit Log</h2>
         {loading ? (
-          <p className="py-6 text-center text-sm text-[var(--fg-muted)]">Loading audit log...</p>
+          <TableSkeleton rows={6} />
         ) : entries.length === 0 ? (
           <p className="py-6 text-center text-sm text-[var(--fg-muted)]">
             No audit events recorded yet (sign-in, manual backup, schedule edits, container restarts).
           </p>
         ) : (
-          <div className="overflow-x-auto">
+          <div className={`overflow-x-auto transition-opacity ${isFetching ? "opacity-75" : "opacity-100"}`}>
             <table className="w-full min-w-[600px] border-collapse text-left text-xs">
               <thead>
                 <tr className="border-b border-[var(--border)] text-[var(--fg-muted)]">
@@ -68,7 +75,7 @@ export function AuditTab({ entries, authEnabled, loading }: Props) {
               </thead>
               <tbody className="divide-y divide-[var(--border)]">
                 {entries.map((e, idx) => (
-                  <tr key={`${e.time}-${idx}`}>
+                  <tr key={`${e.time}-${e.action}-${idx}`}>
                     <td className="py-2 pr-3 font-mono text-[var(--fg-muted)] tabular-nums">{e.time}</td>
                     <td className="py-2 pr-3 font-mono font-medium">{e.action}</td>
                     <td className="py-2 pr-3">
@@ -92,6 +99,15 @@ export function AuditTab({ entries, authEnabled, loading }: Props) {
               </tbody>
             </table>
           </div>
+        )}
+        {data && (
+          <Pagination
+            page={data.page}
+            totalPages={data.total_pages}
+            total={data.total}
+            isFetching={isFetching}
+            onPageChange={onPageChange}
+          />
         )}
       </section>
     </div>

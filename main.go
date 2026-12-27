@@ -377,6 +377,12 @@ func main() {
 	}))
 
 	mux.HandleFunc("GET /api/notifications", guard(func(w http.ResponseWriter, r *http.Request) {
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		if page > 0 || limit > 0 {
+			writeJSON(w, http.StatusOK, collector.GetTelegramLogsPage(page, limit))
+			return
+		}
 		writeJSON(w, http.StatusOK, collector.GetTelegramLogs())
 	}))
 
@@ -411,6 +417,12 @@ func main() {
 	}))
 
 	mux.HandleFunc("GET /api/audit", guard(func(w http.ResponseWriter, r *http.Request) {
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		if page > 0 || limit > 0 {
+			writeJSON(w, http.StatusOK, security.GetAuditPage(page, limit))
+			return
+		}
 		writeJSON(w, http.StatusOK, security.GetAudit())
 	}))
 

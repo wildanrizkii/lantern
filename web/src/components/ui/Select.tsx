@@ -1,3 +1,4 @@
+import { useState } from "react";
 import * as SelectPrimitive from "@radix-ui/react-select";
 import { Check, ChevronDown } from "lucide-react";
 import { cn } from "../../lib/utils";
@@ -28,10 +29,25 @@ export function Select({
   className,
   disabled,
 }: SelectProps) {
+  const [open, setOpen] = useState(false);
+
   return (
-    <SelectPrimitive.Root value={value} onValueChange={onValueChange} disabled={disabled}>
+    <SelectPrimitive.Root
+      open={open}
+      onOpenChange={setOpen}
+      value={value}
+      onValueChange={onValueChange}
+      disabled={disabled}
+    >
       <SelectPrimitive.Trigger
         aria-label={ariaLabel}
+        onPointerDown={(e) => {
+          // Clicking the trigger while open cleanly toggles the dropdown closed
+          if (open) {
+            e.preventDefault();
+            setOpen(false);
+          }
+        }}
         className={cn(
           "inline-flex min-h-[36px] items-center justify-between gap-2 rounded-md px-2.5 text-xs font-medium outline-none transition-colors",
           "focus-visible:ring-2 focus-visible:ring-[var(--accent)]",
@@ -44,7 +60,10 @@ export function Select({
       >
         <SelectPrimitive.Value placeholder={placeholder} />
         <SelectPrimitive.Icon asChild>
-          <ChevronDown aria-hidden="true" className="h-3.5 w-3.5 opacity-70" />
+          <ChevronDown
+            aria-hidden="true"
+            className={cn("h-3.5 w-3.5 opacity-70 transition-transform", open && "rotate-180")}
+          />
         </SelectPrimitive.Icon>
       </SelectPrimitive.Trigger>
 
@@ -53,6 +72,12 @@ export function Select({
           position="popper"
           sideOffset={6}
           align="end"
+          onPointerDownOutside={(e) => {
+            const target = e.target as HTMLElement | null;
+            if (target?.closest("[role='combobox']")) {
+              e.preventDefault();
+            }
+          }}
           className="z-50 min-w-[7.5rem] overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--surface)] p-1 text-[var(--fg)] shadow-lg"
         >
           <SelectPrimitive.Viewport>

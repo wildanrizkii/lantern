@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
   Copy,
@@ -24,6 +24,8 @@ import { AnimatedTabs, type TabItem } from "./components/ui/Tabs";
 import { Button } from "./components/ui/Button";
 import { Select } from "./components/ui/Select";
 import { LanternLogo } from "./components/ui/LanternLogo";
+import { Dialog, DialogContent } from "./components/ui/Dialog";
+import { DashboardSkeleton } from "./components/ui/Skeleton";
 import type {
   AuditEntry,
   AuthStatus,
@@ -31,6 +33,7 @@ import type {
   HistoryPoint,
   NodeSummary,
   NotificationSettings,
+  PaginatedResult,
   SmartReport,
   SystemOverview,
   TelegramLogEntry,
@@ -76,6 +79,9 @@ export default function App() {
   const [rotatingPending, setRotatingPending] = useState(false);
   const [range, setRange] = useState<"1h" | "6h" | "24h">("24h");
   const [refreshMs, setRefreshMs] = useState<RefreshMs>(5000);
+  const [notifPage, setNotifPage] = useState(1);
+  const [auditPage, setAuditPage] = useState(1);
+  const [logoutOpen, setLogoutOpen] = useState(false);
   const [dark, setDark] = useState(true);
   const queryClient = useQueryClient();
   const smartReqIdRef = useRef(0);
@@ -142,9 +148,11 @@ export default function App() {
   });
 
   const notifQ = useQuery({
-    queryKey: ["notifications"],
-    queryFn: ({ signal }) => fetchJSON<TelegramLogEntry[]>("/api/notifications", signal),
+    queryKey: ["notifications", notifPage],
+    queryFn: ({ signal }) =>
+      fetchJSON<PaginatedResult<TelegramLogEntry>>(`/api/notifications?page=${notifPage}&limit=8`, signal),
     enabled: canFetch,
+    placeholderData: keepPreviousData,
     refetchInterval: refreshMs ? 30000 : false,
   });
 
@@ -156,9 +164,11 @@ export default function App() {
   });
 
   const auditQ = useQuery({
-    queryKey: ["audit"],
-    queryFn: ({ signal }) => fetchJSON<AuditEntry[]>("/api/audit", signal),
+    queryKey: ["audit", auditPage],
+    queryFn: ({ signal }) =>
+      fetchJSON<PaginatedResult<AuditEntry>>(`/api/audit?page=${auditPage}&limit=15`, signal),
     enabled: canFetch,
+    placeholderData: keepPreviousData,
     refetchInterval: refreshMs ? 30000 : false,
   });
 
@@ -198,6 +208,7 @@ export default function App() {
   };
 
   const handleLogout = async () => {
+    setLogoutOpen(false);
     await fetch("/api/auth/logout", { method: "POST" });
     queryClient.clear();
     authQ.refetch();
@@ -205,8 +216,10 @@ export default function App() {
 
   if (authQ.isLoading) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[var(--bg)] text-sm text-[var(--fg-muted)]">
-        Loading panel...
+      <div className="min-h-screen bg-[var(--bg)] px-4 py-10">
+        <div className="mx-auto max-w-6xl">
+          <DashboardSkeleton />
+        </div>
       </div>
     );
   }
@@ -279,9 +292,12 @@ export default function App() {
     <div className="min-h-screen bg-[var(--bg)] text-[var(--fg)]">
       <header className="sticky top-0 z-20 border-b border-[var(--border)] bg-[var(--surface)]">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-4 px-4 md:grid md:grid-cols-[1fr_auto_1fr] md:flex-nowrap">
-          <div className="flex min-h-[56px] items-center gap-2.5">
+          <div className="flex min-h-[56px] min-w-0 items-center gap-1.5">
             <LanternLogo className="h-5 w-5 shrink-0 text-[var(--accent)]" />
-            <h1 className="text-sm font-semibold tracking-tight whitespace-nowrap">
+            <h1
+              title={headerTitle}
+              className="max-w-[130px] truncate text-sm font-semibold tracking-tight sm:max-w-[180px]"
+            >
               {headerTitle}
             </h1>
             <span
@@ -350,7 +366,7 @@ export default function App() {
               <Button
                 variant="danger"
                 size="icon"
-                onClick={handleLogout}
+                onClick={() => setLogoutOpen(true)}
                 aria-label="Sign out"
                 title="Sign out"
               >
@@ -389,6 +405,8 @@ export default function App() {
                   onRangeChange={setRange}
                   onRefresh={() => queryClient.invalidateQueries({ queryKey: ["overview", selectedNode] })}
                 />
+              ) : overviewQ.isLoading ? (
+                <DashboardSkeleton />
               ) : overviewQ.isError && selectedNode !== "local" ? (
                 <div className="space-y-4 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5 text-xs">
                   <div className="flex flex-wrap items-center justify-between gap-3">
@@ -440,39 +458,68 @@ export default function App() {
               ) : null}
             </div>
           )}
-          {tab === "smart" && smartQ.data && (
-            <SmartTab
-              smart={smartQ.data}
-              isFetching={smartQ.isFetching}
-              authEnabled={Boolean(authQ.data?.auth_enabled)}
-              onRefresh={refreshSmart}
-            />
+          {tab === "smart" && (
+            smartQ.data ? (
+              <SmartTab
+                smart={smartQ.data}
+                isFetching={smartQ.isFetching}
+                authEnabled={Boolean(authQ.data?.auth_enabled)}
+                onRefresh={refreshSmart}
+              />
+            ) : (
+              <DashboardSkeleton />
+            )
           )}
-          {tab === "backups" && backupsQ.data && (
-            <BackupsTab
-              backups={backupsQ.data}
-              notifications={notifQ.data ?? []}
-              notifSettings={notifSettingsQ.data}
-              hddFreeBytes={hddFreeBytes}
-              isTriggering={triggerMutation.isPending}
-              onRunNow={() => triggerMutation.mutate()}
-              onConfigSaved={() => {
-                queryClient.invalidateQueries({ queryKey: ["backups"] });
-                queryClient.invalidateQueries({ queryKey: ["notification-settings"] });
-                queryClient.invalidateQueries({ queryKey: ["notifications"] });
-                queryClient.invalidateQueries({ queryKey: ["audit"] });
-              }}
-            />
+          {tab === "backups" && (
+            backupsQ.data ? (
+              <BackupsTab
+                backups={backupsQ.data}
+                notifications={notifQ.data}
+                notifLoading={notifQ.isLoading}
+                notifFetching={notifQ.isFetching}
+                onNotifPageChange={setNotifPage}
+                notifSettings={notifSettingsQ.data}
+                hddFreeBytes={hddFreeBytes}
+                isTriggering={triggerMutation.isPending}
+                onRunNow={() => triggerMutation.mutate()}
+                onConfigSaved={() => {
+                  queryClient.invalidateQueries({ queryKey: ["backups"] });
+                  queryClient.invalidateQueries({ queryKey: ["notification-settings"] });
+                  queryClient.invalidateQueries({ queryKey: ["notifications"] });
+                  queryClient.invalidateQueries({ queryKey: ["audit"] });
+                }}
+              />
+            ) : (
+              <DashboardSkeleton />
+            )
           )}
           {tab === "audit" && (
             <AuditTab
-              entries={auditQ.data ?? []}
+              data={auditQ.data}
               authEnabled={Boolean(authQ.data?.auth_enabled)}
               loading={auditQ.isLoading}
+              isFetching={auditQ.isFetching}
+              onPageChange={setAuditPage}
             />
           )}
         </div>
       </main>
+
+      <Dialog open={logoutOpen} onOpenChange={setLogoutOpen}>
+        <DialogContent title="Sign out of lantern?" className="max-w-sm">
+          <div className="space-y-4 p-4 text-sm text-[var(--fg-muted)]">
+            <p>Your current session cookie will be cleared and you will need to enter your password or PIN again.</p>
+            <div className="flex justify-end gap-2">
+              <Button variant="secondary" size="sm" onClick={() => setLogoutOpen(false)}>
+                Cancel
+              </Button>
+              <Button variant="primary" size="sm" onClick={handleLogout}>
+                Sign Out
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

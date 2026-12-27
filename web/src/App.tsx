@@ -2,25 +2,28 @@ import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
+  Copy,
   Database,
   HardDrive,
+  KeyRound,
   LogOut,
   Moon,
   RefreshCw,
-  Server,
   Shield,
   Sun,
 } from "lucide-react";
 import { toast } from "sonner";
+import { copyToClipboard } from "./lib/utils";
 import { OverviewTab } from "./components/OverviewTab";
 import { SmartTab } from "./components/SmartTab";
 import { BackupsTab } from "./components/BackupsTab";
 import { AuditTab } from "./components/AuditTab";
 import { LoginScreen } from "./components/LoginScreen";
-import { NodesBar } from "./components/NodesBar";
+import { buildAgentSnippet, NodesBar } from "./components/NodesBar";
 import { AnimatedTabs, type TabItem } from "./components/ui/Tabs";
 import { Button } from "./components/ui/Button";
 import { Select } from "./components/ui/Select";
+import { LanternLogo } from "./components/ui/LanternLogo";
 import type {
   AuditEntry,
   AuthStatus,
@@ -69,6 +72,8 @@ async function fetchJSON<T>(url: string, signal?: AbortSignal): Promise<T> {
 export default function App() {
   const [tab, setTab] = useState<Tab>(getInitialTab);
   const [selectedNode, setSelectedNode] = useState<string>("local");
+  const [issuedTokens, setIssuedTokens] = useState<Record<string, string>>({});
+  const [rotatingPending, setRotatingPending] = useState(false);
   const [range, setRange] = useState<"1h" | "6h" | "24h">("24h");
   const [refreshMs, setRefreshMs] = useState<RefreshMs>(5000);
   const [dark, setDark] = useState(true);
@@ -216,13 +221,51 @@ export default function App() {
     );
   }
 
+  const activeNodeObj = nodesQ.data?.find((n) => n.id === selectedNode);
+  const headerTitle =
+    selectedNode === "local"
+      ? activeNodeObj?.name ?? overviewQ.data?.hostname ?? "b860h-server"
+      : activeNodeObj?.name ?? selectedNode;
+
   const isDemo = overviewQ.data?.demo_mode;
   const hddFreeBytes =
     overviewQ.data?.disks.find((d) => d.mount_point === "/mnt/storage")?.free_b ?? 0;
 
-  const connStatus = overviewQ.isError
-    ? { label: "Offline", dot: "bg-rose-500", text: "text-rose-700 dark:text-rose-300" }
-    : { label: "Online", dot: "bg-emerald-500", text: "text-emerald-700 dark:text-emerald-300" };
+  const connStatus =
+    activeNodeObj && !activeNodeObj.is_local
+      ? activeNodeObj.status === "online"
+        ? { label: "Online", dot: "bg-emerald-500", text: "text-emerald-700 dark:text-emerald-300" }
+        : activeNodeObj.status === "stale"
+        ? { label: "Stale", dot: "bg-amber-500", text: "text-amber-800 dark:text-amber-300" }
+        : { label: "Offline", dot: "bg-rose-500", text: "text-rose-700 dark:text-rose-300" }
+      : overviewQ.isError
+      ? { label: "Offline", dot: "bg-rose-500", text: "text-rose-700 dark:text-rose-300" }
+      : { label: "Online", dot: "bg-emerald-500", text: "text-emerald-700 dark:text-emerald-300" };
+
+  const rotatePendingToken = async (nodeId: string) => {
+    setRotatingPending(true);
+    try {
+      const res = await fetch(`/api/nodes/${encodeURIComponent(nodeId)}/rotate`, { method: "POST" });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error || "Failed to generate token");
+      setIssuedTokens((prev) => ({ ...prev, [nodeId]: body.token }));
+      queryClient.invalidateQueries({ queryKey: ["audit"] });
+      toast.success("New token generated.");
+    } catch (err) {
+      toast.error((err as Error).message);
+    } finally {
+      setRotatingPending(false);
+    }
+  };
+
+  const copySnippet = async (label: string, text: string) => {
+    const ok = await copyToClipboard(text);
+    if (ok) {
+      toast.success(`${label} copied.`);
+    } else {
+      toast.error("Failed to copy. Please select and copy manually.");
+    }
+  };
 
   const lastUpdated = overviewQ.dataUpdatedAt
     ? new Date(overviewQ.dataUpdatedAt).toLocaleTimeString("en-GB", {
@@ -237,9 +280,9 @@ export default function App() {
       <header className="sticky top-0 z-20 border-b border-[var(--border)] bg-[var(--surface)]">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-4 px-4 md:grid md:grid-cols-[1fr_auto_1fr] md:flex-nowrap">
           <div className="flex min-h-[56px] items-center gap-2.5">
-            <Server aria-hidden="true" className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+            <LanternLogo className="h-5 w-5 shrink-0 text-[var(--accent)]" />
             <h1 className="text-sm font-semibold tracking-tight whitespace-nowrap">
-              {overviewQ.data?.hostname ?? "b860h-server"}
+              {headerTitle}
             </h1>
             <span
               className={`inline-flex min-w-[64px] items-center gap-1.5 text-[11px] font-medium ${connStatus.text}`}
@@ -319,7 +362,7 @@ export default function App() {
       </header>
 
       <main className="mx-auto min-h-[calc(100vh-80px)] max-w-6xl px-4 py-5">
-        {overviewQ.isError && (
+        {overviewQ.isError && selectedNode === "local" && (
           <div className="mb-4 rounded-lg border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-sm text-rose-700 dark:text-rose-300">
             Connection lost. Retrying automatically. ({(overviewQ.error as Error).message})
           </div>
@@ -329,9 +372,10 @@ export default function App() {
           {tab === "overview" && (
             <div className="space-y-4">
               <NodesBar
-                nodes={nodesQ.data ?? [{ id: "local", name: overviewQ.data?.hostname ?? "b860h-server", is_local: true, status: "online", last_seen: "" }]}
+                nodes={nodesQ.data ?? [{ id: "local", name: headerTitle, is_local: true, status: "online", last_seen: "" }]}
                 selectedNode={selectedNode}
                 onSelectNode={setSelectedNode}
+                onTokenIssued={(id, tok) => setIssuedTokens((prev) => ({ ...prev, [id]: tok }))}
                 onNodesChanged={() => {
                   queryClient.invalidateQueries({ queryKey: ["nodes"] });
                   queryClient.invalidateQueries({ queryKey: ["audit"] });
@@ -345,9 +389,53 @@ export default function App() {
                   onRangeChange={setRange}
                   onRefresh={() => queryClient.invalidateQueries({ queryKey: ["overview", selectedNode] })}
                 />
-              ) : overviewQ.isError ? (
-                <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-8 text-center text-sm text-[var(--fg-muted)]">
-                  Waiting for the first heartbeat from <code className="font-mono">{selectedNode}</code>.
+              ) : overviewQ.isError && selectedNode !== "local" ? (
+                <div className="space-y-4 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h2 className="text-sm font-semibold text-[var(--fg)]">
+                        Waiting for the first heartbeat from <span className="font-mono">{selectedNode}</span>
+                      </h2>
+                      <p className="mt-1 text-[var(--fg-muted)]">
+                        Install and start <code>lantern-agent</code> on your remote server using the setup command below.
+                      </p>
+                    </div>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={rotatingPending}
+                      onClick={() => rotatePendingToken(selectedNode)}
+                    >
+                      <KeyRound aria-hidden="true" className="h-3.5 w-3.5" />
+                      {rotatingPending ? "Generating..." : issuedTokens[selectedNode] ? "Regenerate Token" : "Generate New Token"}
+                    </Button>
+                  </div>
+
+                  <div>
+                    <div className="mb-1 flex items-center justify-between">
+                      <span className="font-medium text-[var(--fg-muted)]">
+                        {issuedTokens[selectedNode]
+                          ? "Ready-to-run systemd setup command"
+                          : "Template command (click Generate New Token above if you lost the token)"}
+                      </span>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() =>
+                          copySnippet(
+                            "Command",
+                            buildAgentSnippet(selectedNode, issuedTokens[selectedNode] || "<PASTE_TOKEN_HERE>")
+                          )
+                        }
+                      >
+                        <Copy aria-hidden="true" className="h-3.5 w-3.5" />
+                        Copy
+                      </Button>
+                    </div>
+                    <pre className="max-h-64 overflow-auto rounded-lg border border-[var(--border)] bg-[var(--surface-muted)] p-3 font-mono text-[11px] leading-relaxed text-[var(--fg)]">
+                      {buildAgentSnippet(selectedNode, issuedTokens[selectedNode] || "<PASTE_TOKEN_HERE>")}
+                    </pre>
+                  </div>
                 </div>
               ) : null}
             </div>

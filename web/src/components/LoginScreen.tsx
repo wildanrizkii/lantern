@@ -1,7 +1,8 @@
 import { useState } from "react";
-import { Eye, EyeOff, Lock, Server } from "lucide-react";
+import { Eye, EyeOff, Lock } from "lucide-react";
 import { Button } from "./ui/Button";
 import { Input } from "./ui/Input";
+import { LanternLogo } from "./ui/LanternLogo";
 
 interface Props {
   onSuccess: () => void;
@@ -41,7 +42,7 @@ export function LoginScreen({ onSuccess }: Props) {
       <div className="w-full max-w-sm rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 shadow-xl">
         <div className="mb-5 flex items-center gap-3">
           <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-teal-500/15 text-[var(--accent)]">
-            <Server aria-hidden="true" className="h-5 w-5" />
+            <LanternLogo className="h-6 w-6" />
           </div>
           <div>
             <h1 className="text-base font-bold tracking-tight">b860h-server</h1>

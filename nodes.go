@@ -46,8 +46,10 @@ type AgentReportPayload struct {
 type NodeStore struct {
 	dataDir   string
 	nodesPath string
+	localPath string
 
 	mu        sync.RWMutex
+	localName string
 	nodes     map[string]*NodeRecord
 	snapshots map[string]SystemOverview
 	lastSeen  map[string]time.Time
@@ -58,6 +60,7 @@ func NewNodeStore(dataDir string) *NodeStore {
 	s := &NodeStore{
 		dataDir:   dataDir,
 		nodesPath: filepath.Join(dataDir, "nodes.json"),
+		localPath: filepath.Join(dataDir, "local-node.json"),
 		nodes:     make(map[string]*NodeRecord),
 		snapshots: make(map[string]SystemOverview),
 		lastSeen:  make(map[string]time.Time),
@@ -68,6 +71,14 @@ func NewNodeStore(dataDir string) *NodeStore {
 }
 
 func (s *NodeStore) loadNodes() {
+	if lb, err := os.ReadFile(s.localPath); err == nil {
+		var meta struct {
+			Name string `json:"name"`
+		}
+		if json.Unmarshal(lb, &meta) == nil {
+			s.localName = strings.TrimSpace(meta.Name)
+		}
+	}
 	b, err := os.ReadFile(s.nodesPath)
 	if err != nil {
 		return
@@ -188,6 +199,73 @@ func (s *NodeStore) CreateNode(id, name string) (NodeRecord, string, error) {
 	return *rec, token, nil
 }
 
+func (s *NodeStore) RenameNode(id, newName string) (NodeRecord, error) {
+	id = strings.ToLower(strings.TrimSpace(id))
+	newName = strings.TrimSpace(newName)
+	if newName == "" {
+		return NodeRecord{}, fmt.Errorf("name cannot be empty")
+	}
+	if len(newName) > 64 {
+		return NodeRecord{}, fmt.Errorf("name is too long (max 64 characters)")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if id == "local" {
+		if err := os.MkdirAll(s.dataDir, 0o755); err != nil {
+			return NodeRecord{}, err
+		}
+		b, _ := json.Marshal(map[string]string{"name": newName})
+		if err := os.WriteFile(s.localPath, b, 0o600); err != nil {
+			return NodeRecord{}, err
+		}
+		s.localName = newName
+		return NodeRecord{ID: "local", Name: newName}, nil
+	}
+	rec, ok := s.nodes[id]
+	if !ok {
+		return NodeRecord{}, fmt.Errorf("node '%s' not found", id)
+	}
+	oldName := rec.Name
+	rec.Name = newName
+	if err := s.saveNodesLocked(); err != nil {
+		rec.Name = oldName
+		return NodeRecord{}, err
+	}
+	return *rec, nil
+}
+
+func (s *NodeStore) RotateToken(id string) (NodeRecord, string, error) {
+	id = strings.ToLower(strings.TrimSpace(id))
+	if id == "local" {
+		return NodeRecord{}, "", fmt.Errorf("local node does not use an agent token")
+	}
+	rawToken := make([]byte, 32)
+	if _, err := rand.Read(rawToken); err != nil {
+		return NodeRecord{}, "", err
+	}
+	token := hex.EncodeToString(rawToken)
+	salt := make([]byte, 16)
+	if _, err := rand.Read(salt); err != nil {
+		return NodeRecord{}, "", err
+	}
+	hash := hashNodeToken(salt, token)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, ok := s.nodes[id]
+	if !ok {
+		return NodeRecord{}, "", fmt.Errorf("node '%s' not found", id)
+	}
+	oldSalt, oldHash := rec.SaltHex, rec.HashHex
+	rec.SaltHex = hex.EncodeToString(salt)
+	rec.HashHex = hex.EncodeToString(hash)
+	if err := s.saveNodesLocked(); err != nil {
+		rec.SaltHex, rec.HashHex = oldSalt, oldHash
+		return NodeRecord{}, "", err
+	}
+	return *rec, token, nil
+}
+
 func (s *NodeStore) DeleteNode(id string) error {
 	id = strings.ToLower(strings.TrimSpace(id))
 	s.mu.Lock()
@@ -264,10 +342,16 @@ func (s *NodeStore) ListNodes(localOV SystemOverview) []NodeSummary {
 	if localOV.MemTotalB > 0 {
 		memPct = round1(float64(localOV.MemUsedB) / float64(localOV.MemTotalB) * 100)
 	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	localDisplay := localOV.Hostname
+	if s.localName != "" {
+		localDisplay = s.localName
+	}
 	out := []NodeSummary{
 		{
 			ID:       "local",
-			Name:     localOV.Hostname,
+			Name:     localDisplay,
 			IsLocal:  true,
 			Status:   "online",
 			LastSeen: time.Now(),
@@ -278,8 +362,6 @@ func (s *NodeStore) ListNodes(localOV SystemOverview) []NodeSummary {
 		},
 	}
 
-	s.mu.RLock()
-	defer s.mu.RUnlock()
 	remotes := make([]*NodeRecord, 0, len(s.nodes))
 	for _, n := range s.nodes {
 		remotes = append(remotes, n)

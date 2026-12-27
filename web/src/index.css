@@ -31,6 +31,19 @@ html {
   overflow-y: scroll;
 }
 
+body {
+  overflow-x: clip;
+}
+
+/* Prevent mobile browsers (e.g. iOS Safari) from auto-zooming on input focus */
+@media (max-width: 767px), (pointer: coarse) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  textarea,
+  select {
+    font-size: 16px !important;
+  }
+}
+
 /* Prevent Radix Select/Dialog scroll-lock from toggling scrollbars or shifting layout */
 html body[data-scroll-locked] {
   overflow: visible !important;

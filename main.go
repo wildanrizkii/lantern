@@ -177,6 +177,45 @@ func main() {
 		})
 	}))
 
+	mux.HandleFunc("PATCH /api/nodes/{id}", guard(func(w http.ResponseWriter, r *http.Request) {
+		if !isSameOrigin(r) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "origin not allowed"})
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 4096)
+		var body struct {
+			Name string `json:"name"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid payload"})
+			return
+		}
+		rec, err := nodeStore.RenameNode(r.PathValue("id"), body.Name)
+		if err != nil {
+			security.RecordAudit(r, "node_rename", "fail", err.Error())
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		security.RecordAudit(r, "node_rename", "ok", rec.ID+" -> "+rec.Name)
+		writeJSON(w, http.StatusOK, map[string]string{"id": rec.ID, "name": rec.Name})
+	}))
+
+	mux.HandleFunc("POST /api/nodes/{id}/rotate", guard(func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		rec, token, err := nodeStore.RotateToken(id)
+		if err != nil {
+			security.RecordAudit(r, "node_token_rotate", "fail", id+": "+err.Error())
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+			return
+		}
+		security.RecordAudit(r, "node_token_rotate", "ok", "Rotated token for "+rec.ID)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"id":    rec.ID,
+			"name":  rec.Name,
+			"token": token,
+		})
+	}))
+
 	mux.HandleFunc("DELETE /api/nodes/{id}", guard(func(w http.ResponseWriter, r *http.Request) {
 		if !isSameOrigin(r) {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "origin not allowed"})

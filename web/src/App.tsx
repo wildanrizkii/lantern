@@ -9,6 +9,7 @@ import {
   LogOut,
   Moon,
   RefreshCw,
+  Settings,
   Shield,
   Sun,
 } from "lucide-react";
@@ -18,6 +19,7 @@ import { OverviewTab } from "./components/OverviewTab";
 import { SmartTab } from "./components/SmartTab";
 import { BackupsTab } from "./components/BackupsTab";
 import { AuditTab } from "./components/AuditTab";
+import { SettingsTab } from "./components/SettingsTab";
 import { LoginScreen } from "./components/LoginScreen";
 import { buildAgentSnippet, NodesBar } from "./components/NodesBar";
 import { AnimatedTabs, type TabItem } from "./components/ui/Tabs";
@@ -28,6 +30,7 @@ import { Dialog, DialogContent } from "./components/ui/Dialog";
 import { DashboardSkeleton } from "./components/ui/Skeleton";
 import type {
   AuditEntry,
+  AuthSettings,
   AuthStatus,
   BackupReport,
   HistoryPoint,
@@ -39,10 +42,10 @@ import type {
   TelegramLogEntry,
 } from "./types";
 
-type Tab = "overview" | "smart" | "backups" | "audit";
+type Tab = "overview" | "smart" | "backups" | "audit" | "settings";
 type RefreshMs = 0 | 5000 | 15000 | 30000;
 
-const VALID_TABS: readonly Tab[] = ["overview", "smart", "backups", "audit"];
+const VALID_TABS: readonly Tab[] = ["overview", "smart", "backups", "audit", "settings"];
 
 function getInitialTab(): Tab {
   const param = new URLSearchParams(window.location.search).get("tab");
@@ -54,6 +57,7 @@ const NAV_ITEMS: TabItem<Tab>[] = [
   { value: "smart", label: "SMART", icon: <HardDrive aria-hidden="true" className="h-3.5 w-3.5" /> },
   { value: "backups", label: "Backup", icon: <Database aria-hidden="true" className="h-3.5 w-3.5" /> },
   { value: "audit", label: "Audit", icon: <Shield aria-hidden="true" className="h-3.5 w-3.5" /> },
+  { value: "settings", label: "Settings", icon: <Settings aria-hidden="true" className="h-3.5 w-3.5" /> },
 ];
 
 const REFRESH_OPTIONS = [
@@ -101,6 +105,13 @@ export default function App() {
     url.searchParams.set("tab", nextTab);
     window.history.pushState({ tab: nextTab }, "", url);
   };
+
+  useEffect(() => {
+    if ("scrollRestoration" in window.history) {
+      window.history.scrollRestoration = "manual";
+    }
+    window.scrollTo(0, 0);
+  }, []);
 
   useEffect(() => {
     const onPopState = () => setTab(getInitialTab());
@@ -193,6 +204,13 @@ export default function App() {
     staleTime: 30000,
   });
 
+  const authSettingsQ = useQuery({
+    queryKey: ["auth-settings"],
+    queryFn: ({ signal }) => fetchJSON<AuthSettings>("/api/auth/settings", signal),
+    enabled: canFetch,
+    staleTime: 30000,
+  });
+
   const auditQ = useQuery({
     queryKey: ["audit", auditPage],
     queryFn: ({ signal }) =>
@@ -244,25 +262,18 @@ export default function App() {
     authQ.refetch();
   };
 
-  if (authQ.isLoading) {
-    return (
-      <div className="min-h-screen bg-[var(--bg)] px-4 py-10">
-        <div className="mx-auto max-w-6xl">
-          <DashboardSkeleton />
-        </div>
-      </div>
-    );
-  }
-
   if (authQ.data?.auth_enabled && !authQ.data.authenticated) {
     return (
       <LoginScreen
         onSuccess={() => {
+          window.scrollTo(0, 0);
           queryClient.invalidateQueries({ queryKey: ["auth"] });
         }}
       />
     );
   }
+
+  const isAuthLoading = authQ.isLoading;
 
   const activeNodeObj = nodesQ.data?.find((n) => n.id === selectedNode);
   const headerTitle =
@@ -319,7 +330,7 @@ export default function App() {
     : "-";
 
   return (
-    <div className="min-h-screen bg-[var(--bg)] text-[var(--fg)]">
+    <div className="flex min-h-dvh flex-col bg-[var(--bg)] text-[var(--fg)]">
       <header className="sticky top-0 z-20 border-b border-[var(--border)] bg-[var(--surface)]">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-4 px-4 md:grid md:grid-cols-[1fr_auto_1fr] md:flex-nowrap">
           <div className="flex min-h-[56px] min-w-0 items-center gap-1.5">
@@ -407,13 +418,16 @@ export default function App() {
         </div>
       </header>
 
-      <main className="mx-auto min-h-[calc(100vh-80px)] max-w-6xl px-4 py-5">
+      <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-5">
         {overviewQ.isError && selectedNode === "local" && (
           <div className="mb-4 rounded-lg border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-sm text-rose-700 dark:text-rose-300">
             Connection lost. Retrying automatically. ({(overviewQ.error as Error).message})
           </div>
         )}
 
+        {isAuthLoading ? (
+          <DashboardSkeleton />
+        ) : (
         <div key={tab} className="tab-panel-enter">
           {tab === "overview" && (
             <div className="space-y-4">
@@ -508,10 +522,10 @@ export default function App() {
                 notifLoading={notifQ.isLoading}
                 notifFetching={notifQ.isFetching}
                 onNotifPageChange={setNotifPage}
-                notifSettings={notifSettingsQ.data}
                 hddFreeBytes={hddFreeBytes}
                 isTriggering={triggerMutation.isPending}
                 onRunNow={() => triggerMutation.mutate()}
+                onOpenSettings={() => handleTabChange("settings")}
                 onConfigSaved={() => {
                   queryClient.invalidateQueries({ queryKey: ["backups"] });
                   queryClient.invalidateQueries({ queryKey: ["notification-settings"] });
@@ -523,16 +537,48 @@ export default function App() {
               <DashboardSkeleton />
             )
           )}
-          {tab === "audit" && (
-            <AuditTab
-              data={auditQ.data}
-              authEnabled={Boolean(authQ.data?.auth_enabled)}
-              loading={auditQ.isLoading}
-              isFetching={auditQ.isFetching}
-              onPageChange={setAuditPage}
-            />
-          )}
-        </div>
+            {tab === "audit" && (
+              <AuditTab
+                data={auditQ.data}
+                authEnabled={Boolean(authQ.data?.auth_enabled)}
+                loading={auditQ.isLoading}
+                isFetching={auditQ.isFetching}
+                onPageChange={setAuditPage}
+              />
+            )}
+            {tab === "settings" && (
+              <SettingsTab
+                authSettings={authSettingsQ.data}
+                notifSettings={notifSettingsQ.data}
+                dark={dark}
+                refreshMs={refreshMs}
+                onToggleDark={setDark}
+                onRefreshMsChange={setRefreshMs}
+                onAuthChanged={() => {
+                  queryClient.invalidateQueries({ queryKey: ["auth"] });
+                  queryClient.invalidateQueries({ queryKey: ["auth-settings"] });
+                  queryClient.invalidateQueries({ queryKey: ["audit"] });
+                }}
+                onNotifChanged={() => {
+                  queryClient.invalidateQueries({ queryKey: ["notification-settings"] });
+                  queryClient.invalidateQueries({ queryKey: ["notifications"] });
+                  queryClient.invalidateQueries({ queryKey: ["audit"] });
+                }}
+                onResetNodeCache={() => {
+                  try {
+                    localStorage.removeItem("lantern_node_names");
+                  } catch {
+                    // ignore
+                  }
+                  setCachedNames({});
+                  queryClient.invalidateQueries({ queryKey: ["nodes"] });
+                  toast.success("Cached node names cleared.");
+                }}
+                onRequestLogout={() => setLogoutOpen(true)}
+              />
+            )}
+          </div>
+        )}
       </main>
 
       <Dialog open={logoutOpen} onOpenChange={setLogoutOpen}>

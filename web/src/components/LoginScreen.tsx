@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Eye, EyeOff, Lock } from "lucide-react";
 import { Button } from "./ui/Button";
 import { Input } from "./ui/Input";
@@ -13,6 +13,14 @@ export function LoginScreen({ onSuccess }: Props) {
   const [show, setShow] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    window.scrollTo(0, 0);
+    if (window.matchMedia?.("(pointer: fine)").matches) {
+      inputRef.current?.focus();
+    }
+  }, []);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -38,7 +46,7 @@ export function LoginScreen({ onSuccess }: Props) {
   };
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-[var(--bg)] px-4 text-[var(--fg)]">
+    <div className="flex min-h-dvh items-center justify-center bg-[var(--bg)] px-4 py-6 text-[var(--fg)]">
       <div className="w-full max-w-sm rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 shadow-xl">
         <div className="mb-6 flex flex-col items-center text-center">
           <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-teal-500/12 text-[var(--accent)] ring-1 ring-[var(--accent)]/20">
@@ -61,10 +69,10 @@ export function LoginScreen({ onSuccess }: Props) {
             </span>
             <div className="relative">
               <Input
+                ref={inputRef}
                 type={show ? "text" : "password"}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                autoFocus
                 required
                 placeholder="Enter password"
                 className="min-h-[44px] pr-10 text-sm"
@@ -75,7 +83,7 @@ export function LoginScreen({ onSuccess }: Props) {
                 aria-label={show ? "Hide password" : "Show password"}
                 className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-1.5 text-[var(--fg-muted)] hover:text-[var(--fg)]"
               >
-                {show ? <EyeOff aria-hidden="true" className="h-4 w-4" /> : <Eye aria-hidden="true" className="h-4 w-4" />}
+                {show ? <Eye aria-hidden="true" className="h-4 w-4" /> : <EyeOff aria-hidden="true" className="h-4 w-4" />}
               </button>
             </div>
           </label>

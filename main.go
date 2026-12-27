@@ -132,6 +132,58 @@ func main() {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 
+	mux.HandleFunc("GET /api/auth/settings", guard(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]bool{
+			"auth_enabled": security.Enabled(),
+			"has_password": security.HasPassword(),
+		})
+	}))
+
+	mux.HandleFunc("POST /api/auth/password", guard(func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, 4096)
+		var body struct {
+			CurrentPassword string `json:"current_password"`
+			NewPassword     string `json:"new_password"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid payload"})
+			return
+		}
+		status, err := security.ChangePassword(w, r, body.CurrentPassword, body.NewPassword)
+		if err != nil {
+			writeJSON(w, status, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":       "ok",
+			"auth_enabled": security.Enabled(),
+			"has_password": security.HasPassword(),
+		})
+	}))
+
+	mux.HandleFunc("POST /api/auth/toggle", guard(func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, 4096)
+		var body struct {
+			Enabled         bool   `json:"enabled"`
+			CurrentPassword string `json:"current_password"`
+			NewPassword     string `json:"new_password"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid payload"})
+			return
+		}
+		status, err := security.SetAuthEnabled(w, r, body.Enabled, body.CurrentPassword, body.NewPassword)
+		if err != nil {
+			writeJSON(w, status, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":       "ok",
+			"auth_enabled": security.Enabled(),
+			"has_password": security.HasPassword(),
+		})
+	}))
+
 	// Agent ingest endpoint (uses per-node Bearer token, no browser Origin required)
 	mux.HandleFunc("POST /api/agents/report", func(w http.ResponseWriter, r *http.Request) {
 		r.Body = http.MaxBytesReader(w, r.Body, 65536)

@@ -31,17 +31,39 @@ export function Select({
 }: SelectProps) {
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const suppressOpenRef = useRef(false);
+  const suppressOpenUntilRef = useRef(0);
 
   const suppressBriefly = () => {
-    suppressOpenRef.current = true;
-    window.setTimeout(() => {
-      suppressOpenRef.current = false;
-    }, 280);
+    suppressOpenUntilRef.current = Date.now() + 450;
+  };
+
+  const isEventInsideTrigger = (e: Event): boolean => {
+    const trigger = triggerRef.current;
+    if (!trigger) return false;
+    const target = e.target as Node | null;
+    if (target && trigger.contains(target)) return true;
+
+    const orig = (e as CustomEvent<{ originalEvent?: Event }>).detail?.originalEvent ?? e;
+    let clientX: number | undefined;
+    let clientY: number | undefined;
+    if ("clientX" in orig && typeof (orig as PointerEvent).clientX === "number") {
+      clientX = (orig as PointerEvent).clientX;
+      clientY = (orig as PointerEvent).clientY;
+    } else if ("touches" in orig && (orig as TouchEvent).touches?.length) {
+      clientX = (orig as TouchEvent).touches[0].clientX;
+      clientY = (orig as TouchEvent).touches[0].clientY;
+    } else if ("changedTouches" in orig && (orig as TouchEvent).changedTouches?.length) {
+      clientX = (orig as TouchEvent).changedTouches[0].clientX;
+      clientY = (orig as TouchEvent).changedTouches[0].clientY;
+    }
+
+    if (clientX === undefined || clientY === undefined) return false;
+    const rect = trigger.getBoundingClientRect();
+    return clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom;
   };
 
   const handleOpenChange = (next: boolean) => {
-    if (next && suppressOpenRef.current) return;
+    if (next && Date.now() < suppressOpenUntilRef.current) return;
     setOpen(next);
   };
 
@@ -95,8 +117,14 @@ export function Select({
           sideOffset={6}
           align="end"
           onPointerDownOutside={(e) => {
-            const target = e.target as Node | null;
-            if (triggerRef.current && target && triggerRef.current.contains(target)) {
+            if (isEventInsideTrigger(e)) {
+              e.preventDefault();
+              suppressBriefly();
+              setOpen(false);
+            }
+          }}
+          onInteractOutside={(e) => {
+            if (isEventInsideTrigger(e)) {
               e.preventDefault();
               suppressBriefly();
               setOpen(false);

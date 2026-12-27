@@ -3,6 +3,11 @@ export interface AuthStatus {
   authenticated: boolean;
 }
 
+export interface AuthSettings {
+  auth_enabled: boolean;
+  has_password: boolean;
+}
+
 export interface AuditEntry {
   time: string;
   action: string;

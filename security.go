@@ -33,12 +33,20 @@ type AuditEntry struct {
 	Details string `json:"details"`
 }
 
+type AuthConfigFile struct {
+	Enabled bool   `json:"enabled"`
+	SaltHex string `json:"salt_hex,omitempty"`
+	HashHex string `json:"hash_hex,omitempty"`
+}
+
 type SecurityManager struct {
 	passwordEnabled bool
+	hasPassword     bool
 	passwordSalt    []byte
 	passwordHash    [32]byte
 	cookieSecure    bool
 	auditPath       string
+	authConfigPath  string
 
 	mu       sync.Mutex
 	sessions map[string]time.Time
@@ -47,21 +55,69 @@ type SecurityManager struct {
 }
 
 func NewSecurityManager(password, auditPath string, cookieSecure bool) *SecurityManager {
+	authConfigPath := filepath.Join(filepath.Dir(auditPath), "auth.json")
 	sm := &SecurityManager{
-		cookieSecure: cookieSecure,
-		auditPath:    auditPath,
-		sessions:     make(map[string]time.Time),
-		failures:     make(map[string][]time.Time),
+		cookieSecure:   cookieSecure,
+		auditPath:      auditPath,
+		authConfigPath: authConfigPath,
+		sessions:       make(map[string]time.Time),
+		failures:       make(map[string][]time.Time),
 	}
-	if strings.TrimSpace(password) != "" {
+	if !sm.loadAuthConfig() && strings.TrimSpace(password) != "" {
 		salt := make([]byte, 16)
 		_, _ = rand.Read(salt)
 		sm.passwordEnabled = true
+		sm.hasPassword = true
 		sm.passwordSalt = salt
 		sm.passwordHash = hashWithSalt(salt, password)
 	}
 	sm.loadAudit()
 	return sm
+}
+
+func (sm *SecurityManager) loadAuthConfig() bool {
+	b, err := os.ReadFile(sm.authConfigPath)
+	if err != nil {
+		return false
+	}
+	var cfg AuthConfigFile
+	if err := json.Unmarshal(b, &cfg); err != nil {
+		return false
+	}
+	if cfg.SaltHex != "" && cfg.HashHex != "" {
+		salt, err1 := hex.DecodeString(cfg.SaltHex)
+		hash, err2 := hex.DecodeString(cfg.HashHex)
+		if err1 == nil && err2 == nil && len(salt) > 0 && len(hash) == 32 {
+			sm.passwordSalt = salt
+			copy(sm.passwordHash[:], hash)
+			sm.hasPassword = true
+		}
+	}
+	sm.passwordEnabled = cfg.Enabled && sm.hasPassword
+	return true
+}
+
+func (sm *SecurityManager) saveAuthConfigLocked() error {
+	dir := filepath.Dir(sm.authConfigPath)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	cfg := AuthConfigFile{
+		Enabled: sm.passwordEnabled,
+	}
+	if sm.hasPassword && len(sm.passwordSalt) > 0 {
+		cfg.SaltHex = hex.EncodeToString(sm.passwordSalt)
+		cfg.HashHex = hex.EncodeToString(sm.passwordHash[:])
+	}
+	b, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := sm.authConfigPath + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, sm.authConfigPath)
 }
 
 func hashWithSalt(salt []byte, password string) [32]byte {
@@ -74,7 +130,115 @@ func hashWithSalt(salt []byte, password string) [32]byte {
 }
 
 func (sm *SecurityManager) Enabled() bool {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
 	return sm.passwordEnabled
+}
+
+func (sm *SecurityManager) HasPassword() bool {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	return sm.hasPassword
+}
+
+func (sm *SecurityManager) issueSessionLocked(w http.ResponseWriter, r *http.Request) error {
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return err
+	}
+	token := hex.EncodeToString(raw)
+	now := time.Now()
+	for k, exp := range sm.sessions {
+		if now.After(exp) {
+			delete(sm.sessions, k)
+		}
+	}
+	sm.sessions[token] = now.Add(sessionTTL)
+	http.SetCookie(w, &http.Cookie{
+		Name:     sessionCookieName,
+		Value:    token,
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   sm.cookieSecure || r.TLS != nil,
+		MaxAge:   int(sessionTTL.Seconds()),
+	})
+	return nil
+}
+
+func (sm *SecurityManager) ChangePassword(w http.ResponseWriter, r *http.Request, currentPassword, newPassword string) (int, error) {
+	if len(strings.TrimSpace(newPassword)) < 4 {
+		return http.StatusBadRequest, fmt.Errorf("new password/PIN must be at least 4 characters")
+	}
+	if sm.Enabled() {
+		if status, err := sm.VerifyPassword(r, currentPassword); err != nil {
+			return status, err
+		}
+	}
+	salt := make([]byte, 16)
+	if _, err := rand.Read(salt); err != nil {
+		return http.StatusInternalServerError, fmt.Errorf("failed to generate salt")
+	}
+	sm.mu.Lock()
+	sm.passwordSalt = salt
+	sm.passwordHash = hashWithSalt(salt, newPassword)
+	sm.hasPassword = true
+	sm.passwordEnabled = true
+	if err := sm.saveAuthConfigLocked(); err != nil {
+		sm.mu.Unlock()
+		return http.StatusInternalServerError, fmt.Errorf("failed to persist auth settings")
+	}
+	_ = sm.issueSessionLocked(w, r)
+	sm.mu.Unlock()
+	sm.RecordAudit(r, "password_change", "ok", "Password/PIN updated")
+	return http.StatusOK, nil
+}
+
+func (sm *SecurityManager) SetAuthEnabled(w http.ResponseWriter, r *http.Request, enabled bool, currentPassword, newPassword string) (int, error) {
+	if !enabled {
+		if sm.Enabled() {
+			if status, err := sm.VerifyPassword(r, currentPassword); err != nil {
+				return status, err
+			}
+		}
+		sm.mu.Lock()
+		sm.passwordEnabled = false
+		if err := sm.saveAuthConfigLocked(); err != nil {
+			sm.mu.Unlock()
+			return http.StatusInternalServerError, fmt.Errorf("failed to persist auth settings")
+		}
+		sm.mu.Unlock()
+		sm.RecordAudit(r, "auth_disabled", "warn", "Password/PIN protection disabled")
+		return http.StatusOK, nil
+	}
+
+	sm.mu.Lock()
+	if strings.TrimSpace(newPassword) != "" {
+		if len(strings.TrimSpace(newPassword)) < 4 {
+			sm.mu.Unlock()
+			return http.StatusBadRequest, fmt.Errorf("new password/PIN must be at least 4 characters")
+		}
+		salt := make([]byte, 16)
+		if _, err := rand.Read(salt); err != nil {
+			sm.mu.Unlock()
+			return http.StatusInternalServerError, fmt.Errorf("failed to generate salt")
+		}
+		sm.passwordSalt = salt
+		sm.passwordHash = hashWithSalt(salt, newPassword)
+		sm.hasPassword = true
+	} else if !sm.hasPassword {
+		sm.mu.Unlock()
+		return http.StatusBadRequest, fmt.Errorf("please set a password/PIN of at least 4 characters")
+	}
+	sm.passwordEnabled = true
+	if err := sm.saveAuthConfigLocked(); err != nil {
+		sm.mu.Unlock()
+		return http.StatusInternalServerError, fmt.Errorf("failed to persist auth settings")
+	}
+	_ = sm.issueSessionLocked(w, r)
+	sm.mu.Unlock()
+	sm.RecordAudit(r, "auth_enabled", "ok", "Password/PIN protection enabled")
+	return http.StatusOK, nil
 }
 
 func (sm *SecurityManager) loadAudit() {
@@ -174,7 +338,10 @@ func (sm *SecurityManager) GetAudit() []AuditEntry {
 }
 
 func (sm *SecurityManager) IsAuthenticated(r *http.Request) bool {
-	if !sm.passwordEnabled {
+	sm.mu.Lock()
+	enabled := sm.passwordEnabled
+	sm.mu.Unlock()
+	if !enabled {
 		return true
 	}
 	c, err := r.Cookie(sessionCookieName)
@@ -212,6 +379,13 @@ func (sm *SecurityManager) Login(w http.ResponseWriter, r *http.Request, passwor
 	}
 	ip := clientIP(r)
 	sm.mu.Lock()
+	enabled := sm.passwordEnabled
+	salt := append([]byte(nil), sm.passwordSalt...)
+	hash := sm.passwordHash
+	if !enabled {
+		sm.mu.Unlock()
+		return http.StatusOK, nil
+	}
 	if sm.isRateLimitedLocked(ip) {
 		sm.mu.Unlock()
 		sm.RecordAudit(r, "login_blocked", "warn", "Terlalu banyak percobaan gagal (rate limit 5 menit)")
@@ -219,8 +393,8 @@ func (sm *SecurityManager) Login(w http.ResponseWriter, r *http.Request, passwor
 	}
 	sm.mu.Unlock()
 
-	candidate := hashWithSalt(sm.passwordSalt, password)
-	if subtle.ConstantTimeCompare(candidate[:], sm.passwordHash[:]) != 1 {
+	candidate := hashWithSalt(salt, password)
+	if subtle.ConstantTimeCompare(candidate[:], hash[:]) != 1 {
 		sm.mu.Lock()
 		sm.failures[ip] = append(sm.failures[ip], time.Now())
 		sm.mu.Unlock()
@@ -265,6 +439,13 @@ func (sm *SecurityManager) VerifyPassword(r *http.Request, password string) (int
 	}
 	ip := clientIP(r)
 	sm.mu.Lock()
+	enabled := sm.passwordEnabled
+	salt := append([]byte(nil), sm.passwordSalt...)
+	hash := sm.passwordHash
+	if !enabled {
+		sm.mu.Unlock()
+		return http.StatusOK, nil
+	}
 	if sm.isRateLimitedLocked(ip) {
 		sm.mu.Unlock()
 		sm.RecordAudit(r, "reauth_blocked", "warn", "Rate limit triggered on sensitive action")
@@ -275,8 +456,8 @@ func (sm *SecurityManager) VerifyPassword(r *http.Request, password string) (int
 	if strings.TrimSpace(password) == "" {
 		return http.StatusUnauthorized, fmt.Errorf("password or PIN is required")
 	}
-	candidate := hashWithSalt(sm.passwordSalt, password)
-	if subtle.ConstantTimeCompare(candidate[:], sm.passwordHash[:]) != 1 {
+	candidate := hashWithSalt(salt, password)
+	if subtle.ConstantTimeCompare(candidate[:], hash[:]) != 1 {
 		sm.mu.Lock()
 		sm.failures[ip] = append(sm.failures[ip], time.Now())
 		sm.mu.Unlock()

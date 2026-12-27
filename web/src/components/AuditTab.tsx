@@ -80,7 +80,7 @@ export function AuditTab({ data, authEnabled, loading, isFetching, onPageChange 
                     <td className="py-2 pr-3 font-mono font-medium">{e.action}</td>
                     <td className="py-2 pr-3">
                       <span
-                        className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium ${
+                        className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium uppercase ${
                           e.status === "ok"
                             ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
                             : e.status === "warn"

@@ -87,6 +87,14 @@ export default function App() {
       return {};
     }
   });
+  const [sessionHint, setSessionHint] = useState<"in" | "out" | null>(() => {
+    try {
+      const raw = localStorage.getItem("lantern_session_hint");
+      return raw === "in" || raw === "out" ? raw : null;
+    } catch {
+      return null;
+    }
+  });
   const [issuedTokens, setIssuedTokens] = useState<Record<string, string>>({});
   const [rotatingPending, setRotatingPending] = useState(false);
   const [range, setRange] = useState<"1h" | "6h" | "24h">("24h");
@@ -128,6 +136,18 @@ export default function App() {
     queryFn: ({ signal }) => fetchJSON<AuthStatus>("/api/auth/status", signal),
     staleTime: 10000,
   });
+
+  useEffect(() => {
+    if (!authQ.data) return;
+    const next: "in" | "out" =
+      !authQ.data.auth_enabled || authQ.data.authenticated ? "in" : "out";
+    setSessionHint(next);
+    try {
+      localStorage.setItem("lantern_session_hint", next);
+    } catch {
+      // ignore storage errors
+    }
+  }, [authQ.data]);
 
   const canFetch = authQ.data?.authenticated === true;
 
@@ -257,20 +277,42 @@ export default function App() {
 
   const handleLogout = async () => {
     setLogoutOpen(false);
+    setSessionHint("out");
+    try {
+      localStorage.setItem("lantern_session_hint", "out");
+    } catch {
+      // ignore storage errors
+    }
     await fetch("/api/auth/logout", { method: "POST" });
     queryClient.clear();
     authQ.refetch();
   };
 
-  if (authQ.data?.auth_enabled && !authQ.data.authenticated) {
+  const handleLoginSuccess = () => {
+    setSessionHint("in");
+    try {
+      localStorage.setItem("lantern_session_hint", "in");
+    } catch {
+      // ignore storage errors
+    }
+    window.scrollTo(0, 0);
+    queryClient.invalidateQueries({ queryKey: ["auth"] });
+  };
+
+  if (authQ.isLoading && sessionHint === "out") {
+    return <LoginScreen onSuccess={handleLoginSuccess} />;
+  }
+
+  if (authQ.isLoading && sessionHint === null) {
     return (
-      <LoginScreen
-        onSuccess={() => {
-          window.scrollTo(0, 0);
-          queryClient.invalidateQueries({ queryKey: ["auth"] });
-        }}
-      />
+      <div className="flex min-h-dvh items-center justify-center bg-[var(--bg)] text-[var(--accent)]">
+        <LanternLogo className="h-9 w-9 animate-pulse" />
+      </div>
     );
+  }
+
+  if (authQ.data?.auth_enabled && !authQ.data.authenticated) {
+    return <LoginScreen onSuccess={handleLoginSuccess} />;
   }
 
   const isAuthLoading = authQ.isLoading;
@@ -332,24 +374,25 @@ export default function App() {
   return (
     <div className="flex min-h-dvh flex-col bg-[var(--bg)] text-[var(--fg)]">
       <header className="sticky top-0 z-20 border-b border-[var(--border)] bg-[var(--surface)]">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-4 px-4 md:grid md:grid-cols-[1fr_auto_1fr] md:flex-nowrap">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-3 px-4 lg:grid lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] lg:flex-nowrap">
           <div className="flex min-h-[56px] min-w-0 items-center gap-1.5">
             <LanternLogo className="h-5 w-5 shrink-0 text-[var(--accent)]" />
             <h1
               title={headerTitle}
-              className="max-w-[130px] truncate text-sm font-semibold tracking-tight sm:max-w-[180px]"
+              className="min-w-0 max-w-[160px] truncate text-sm font-semibold tracking-tight sm:max-w-[220px] lg:max-w-[180px]"
             >
               {headerTitle}
             </h1>
             <span
-              className={`inline-flex min-w-[64px] items-center gap-1.5 text-[11px] font-medium ${connStatus.text}`}
-              title={overviewQ.data ? `Last updated ${lastUpdated}` : undefined}
+              className={`inline-flex shrink-0 items-center gap-1.5 text-[11px] font-medium xl:min-w-[64px] ${connStatus.text}`}
+              title={`${connStatus.label}${overviewQ.data ? ` · Last updated ${lastUpdated}` : ""}`}
+              aria-label={`Status: ${connStatus.label}`}
             >
-              <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${connStatus.dot}`} aria-hidden="true" />
-              {connStatus.label}
+              <span className={`h-2 w-2 shrink-0 rounded-full ${connStatus.dot}`} aria-hidden="true" />
+              <span className="hidden xl:inline">{connStatus.label}</span>
             </span>
             {isDemo && (
-              <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-amber-800 dark:text-amber-300">
+              <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-amber-800 dark:text-amber-300">
                 DEMO
               </span>
             )}
@@ -357,7 +400,7 @@ export default function App() {
 
           <nav
             aria-label="Primary navigation"
-            className="order-3 w-full border-t border-[var(--border)]/60 md:order-2 md:w-auto md:justify-self-center md:border-t-0"
+            className="order-3 w-full border-t border-[var(--border)]/60 lg:order-2 lg:w-auto lg:justify-self-center lg:border-t-0"
           >
             <AnimatedTabs
               items={NAV_ITEMS}
@@ -369,7 +412,7 @@ export default function App() {
             />
           </nav>
 
-          <div className="order-2 flex min-h-[56px] items-center justify-end gap-1 md:order-3 md:justify-self-end">
+          <div className="order-2 flex min-h-[56px] shrink-0 items-center justify-end gap-1 lg:order-3 lg:justify-self-end">
             <Select
               ariaLabel="Auto-refresh interval"
               variant="ghost"

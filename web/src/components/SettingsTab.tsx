@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   Bell,
+  ExternalLink,
   Eye,
   EyeOff,
   KeyRound,
@@ -16,6 +17,7 @@ import { toast } from "sonner";
 import type { AuthSettings, NotificationSettings } from "../types";
 import { Button } from "./ui/Button";
 import { Input } from "./ui/Input";
+import { LanternLogo } from "./ui/LanternLogo";
 import { Select } from "./ui/Select";
 import { Switch } from "./ui/Switch";
 import { Dialog, DialogContent } from "./ui/Dialog";
@@ -482,6 +484,56 @@ export function SettingsTab({
             onChange={(v) => saveNotifSettings({ ...ns, node_offline_alert: v })}
           />
         </div>
+      </section>
+
+      {/* About lantern */}
+      <section className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 lg:col-span-2">
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start gap-3">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-teal-500/12 text-[var(--accent)] ring-1 ring-[var(--accent)]/20">
+              <LanternLogo className="h-6 w-6" />
+            </div>
+            <div>
+              <h2
+                style={{ fontFamily: '"Bahnschrift", "Avenir Next", "Segoe UI", system-ui, sans-serif' }}
+                className="text-lg font-semibold leading-tight tracking-[0.05em] text-[var(--fg)]"
+              >
+                lantern<span className="text-amber-500">.</span>
+              </h2>
+              <p className="mt-1 max-w-2xl text-xs text-[var(--fg-muted)]">
+                Lightweight single-binary home server and multi-server monitoring dashboard built for Armbian / Linux hosts. Tracks system metrics, Docker, systemd, SMART health, PostgreSQL backups, and Telegram alerts with a minimal footprint.
+              </p>
+            </div>
+          </div>
+          <a
+            href="https://github.com/wildanrizkii/lantern"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex min-h-[34px] shrink-0 items-center justify-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface-muted)] px-3 text-xs font-medium text-[var(--fg)] transition-colors hover:border-[var(--accent)]"
+          >
+            GitHub
+            <ExternalLink aria-hidden="true" className="h-3.5 w-3.5 text-[var(--fg-muted)]" />
+          </a>
+        </div>
+
+        <dl className="mt-4 grid grid-cols-2 gap-3 border-t border-[var(--border)] pt-4 text-xs sm:grid-cols-4">
+          <div>
+            <dt className="text-[11px] text-[var(--fg-muted)]">Version</dt>
+            <dd className="mt-0.5 font-mono font-semibold text-[var(--fg)]">v2.0</dd>
+          </div>
+          <div>
+            <dt className="text-[11px] text-[var(--fg-muted)]">Architecture</dt>
+            <dd className="mt-0.5 font-medium text-[var(--fg)]">Hub + Agent</dd>
+          </div>
+          <div>
+            <dt className="text-[11px] text-[var(--fg-muted)]">Stack</dt>
+            <dd className="mt-0.5 font-medium text-[var(--fg)]">Go · React 19 · Vite</dd>
+          </div>
+          <div>
+            <dt className="text-[11px] text-[var(--fg-muted)]">License</dt>
+            <dd className="mt-0.5 font-medium text-[var(--fg)]">Open Source</dd>
+          </div>
+        </dl>
       </section>
 
       <Dialog open={toggleDialog !== null} onOpenChange={(o) => !o && setToggleDialog(null)}>

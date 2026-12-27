@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Copy, Plus, Server, Trash2 } from "lucide-react";
 import { toast } from "sonner";
+import { copyToClipboard } from "../lib/utils";
 import type { NodeSummary } from "../types";
 import { Button } from "./ui/Button";
 import { Dialog, DialogContent } from "./ui/Dialog";
@@ -103,11 +104,11 @@ systemctl daemon-reload && systemctl enable --now lantern-agent`
     : "";
 
   const copyText = async (label: string, text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
+    const ok = await copyToClipboard(text);
+    if (ok) {
       toast.success(`${label} copied.`);
-    } catch {
-      toast.error("Clipboard unavailable.");
+    } else {
+      toast.error("Failed to copy. Please select and copy manually.");
     }
   };
 

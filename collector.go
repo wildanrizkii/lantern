@@ -258,10 +258,16 @@ type Collector struct {
 	mu             sync.RWMutex
 	lastCPU        cpuSample
 	hasCPU         bool
+	lastCPUPct     float64
+	lastCPUTS      time.Time
 	lastNet        netSample
 	hasNet         bool
+	lastNetRx      float64
+	lastNetTx      float64
 	lastDiskIO     diskIOSample
 	hasDiskIO      bool
+	lastDiskRead   float64
+	lastDiskWrite  float64
 	history        []HistoryPoint
 	smartHistory   []SmartHistoryPoint
 	smartCache     SmartReport
@@ -590,18 +596,37 @@ func (c *Collector) readCPUPercent() float64 {
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	now := time.Now()
 	if !c.hasCPU {
 		c.lastCPU = cur
+		c.lastCPUTS = now
 		c.hasCPU = true
 		return 0
+	}
+	if now.Sub(c.lastCPUTS) < 2*time.Second {
+		return c.lastCPUPct
+	}
+	if cur.total < c.lastCPU.total || cur.idle < c.lastCPU.idle {
+		c.lastCPU = cur
+		c.lastCPUTS = now
+		return c.lastCPUPct
 	}
 	dt := cur.total - c.lastCPU.total
 	di := cur.idle - c.lastCPU.idle
 	c.lastCPU = cur
+	c.lastCPUTS = now
 	if dt == 0 {
-		return 0
+		return c.lastCPUPct
 	}
-	return float64(dt-di) / float64(dt) * 100
+	pct := float64(dt-di) / float64(dt) * 100
+	if pct < 0 {
+		pct = 0
+	}
+	if pct > 100 {
+		pct = 100
+	}
+	c.lastCPUPct = pct
+	return pct
 }
 
 func (c *Collector) readNetRates() (float64, float64) {
@@ -639,12 +664,17 @@ func (c *Collector) readNetRates() (float64, float64) {
 		return 0, 0
 	}
 	secs := now.Sub(c.lastNet.ts).Seconds()
+	if secs < 2 {
+		return c.lastNetRx, c.lastNetTx
+	}
 	var dr, dt float64
 	if secs > 0 && rx >= c.lastNet.rx && tx >= c.lastNet.tx {
 		dr = float64(rx-c.lastNet.rx) / secs
 		dt = float64(tx-c.lastNet.tx) / secs
 	}
 	c.lastNet = netSample{rx: rx, tx: tx, ts: now}
+	c.lastNetRx = dr
+	c.lastNetTx = dt
 	return dr, dt
 }
 
@@ -673,12 +703,17 @@ func (c *Collector) readDiskIORates(dev string) (float64, float64) {
 		return 0, 0
 	}
 	secs := now.Sub(c.lastDiskIO.ts).Seconds()
+	if secs < 2 {
+		return c.lastDiskRead, c.lastDiskWrite
+	}
 	var dr, dw float64
 	if secs > 0 && rSec >= c.lastDiskIO.readSectors && wSec >= c.lastDiskIO.writeSectors {
 		dr = float64(rSec-c.lastDiskIO.readSectors) * 512 / secs
 		dw = float64(wSec-c.lastDiskIO.writeSectors) * 512 / secs
 	}
 	c.lastDiskIO = diskIOSample{readSectors: rSec, writeSectors: wSec, ts: now}
+	c.lastDiskRead = dr
+	c.lastDiskWrite = dw
 	return dr, dw
 }
 

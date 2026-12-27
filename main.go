@@ -1,0 +1,352 @@
+package main
+
+import (
+	"context"
+	"embed"
+	"encoding/json"
+	"io/fs"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+//go:embed all:web/dist
+var embeddedWeb embed.FS
+
+func envOr(key, fallback string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func envInt(key string, fallback int) int {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			return n
+		}
+	}
+	return fallback
+}
+
+func main() {
+	dataDir := envOr("PANEL_DATA_DIR", "/mnt/storage/apps/b860h-panel")
+	cfg := Config{
+		ListenAddr:  envOr("PANEL_ADDR", ":8095"),
+		DataDir:     dataDir,
+		MountPoint:  envOr("PANEL_MOUNT_POINT", "/mnt/storage"),
+		BackupRoot:  envOr("PANEL_BACKUP_ROOT", "/mnt/storage/backups/adora"),
+		BackupLog:   envOr("PANEL_BACKUP_LOG", "/mnt/storage/backups/logs/pg-backup.log"),
+		TelegramLog: envOr("PANEL_TELEGRAM_LOG", "/mnt/storage/backups/logs/telegram.log"),
+		EnvFile:     envOr("PANEL_BACKUP_ENV", "/etc/backup-vps.env"),
+		TimerPath:   envOr("PANEL_TIMER_PATH", "/etc/systemd/system/backup-vps-pg.timer"),
+		SmartDevice: envOr("PANEL_SMART_DEVICE", "/dev/sda"),
+		TimerUnit:   envOr("PANEL_TIMER_UNIT", "backup-vps-pg.timer"),
+		ServiceUnit: envOr("PANEL_SERVICE_UNIT", "backup-vps-pg.service"),
+		DBName:      envOr("PANEL_DB_NAME", "adora_dev"),
+		DailyKeep:   envInt("PANEL_DAILY_KEEP", 30),
+		WeeklyKeep:  envInt("PANEL_WEEKLY_KEEP", 84),
+		PanelToken:  envOr("PANEL_TOKEN", ""),
+	}
+
+	panelPassword := envOr("PANEL_PASSWORD", cfg.PanelToken)
+	cookieSecure := envOr("PANEL_COOKIE_SECURE", "0") == "1"
+	security := NewSecurityManager(panelPassword, filepath.Join(dataDir, "audit.json"), cookieSecure)
+	collector := NewCollector(cfg)
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	go collector.Start(ctx)
+
+	mux := http.NewServeMux()
+
+	guard := func(next http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPost && !isSameOrigin(r) {
+				security.RecordAudit(r, "csrf_blocked", "warn", r.URL.Path)
+				writeJSON(w, http.StatusForbidden, map[string]string{"error": "origin tidak diizinkan"})
+				return
+			}
+			if !security.IsAuthenticated(r) {
+				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+				return
+			}
+			next(w, r)
+		}
+	}
+
+	// Auth endpoints (always accessible)
+	mux.HandleFunc("GET /api/auth/status", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"auth_enabled":  security.Enabled(),
+			"authenticated": security.IsAuthenticated(r),
+		})
+	})
+
+	mux.HandleFunc("POST /api/auth/login", func(w http.ResponseWriter, r *http.Request) {
+		if !isSameOrigin(r) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "origin tidak diizinkan"})
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 4096)
+		var body struct {
+			Password string `json:"password"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "payload tidak valid"})
+			return
+		}
+		status, err := security.Login(w, r, body.Password)
+		if err != nil {
+			writeJSON(w, status, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
+
+	mux.HandleFunc("POST /api/auth/logout", func(w http.ResponseWriter, r *http.Request) {
+		if !isSameOrigin(r) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "origin tidak diizinkan"})
+			return
+		}
+		security.Logout(w, r)
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
+
+	// Protected API endpoints
+	mux.HandleFunc("GET /api/overview", guard(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, collector.GetOverview())
+	}))
+
+	mux.HandleFunc("GET /api/history", guard(func(w http.ResponseWriter, r *http.Request) {
+		rng := r.URL.Query().Get("range")
+		if rng == "" {
+			rng = "24h"
+		}
+		writeJSON(w, http.StatusOK, collector.GetHistory(rng))
+	}))
+
+	mux.HandleFunc("GET /api/smart", guard(func(w http.ResponseWriter, r *http.Request) {
+		force := r.URL.Query().Get("refresh") == "1"
+		writeJSON(w, http.StatusOK, collector.GetSmart(force))
+	}))
+
+	mux.HandleFunc("POST /api/smart/test", guard(func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, 4096)
+		var body struct {
+			Type     string `json:"type"`
+			Password string `json:"password"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid payload"})
+			return
+		}
+		if status, err := security.VerifyPassword(r, body.Password); err != nil {
+			writeJSON(w, status, map[string]string{"error": err.Error()})
+			return
+		}
+		if err := collector.StartSmartTest(body.Type); err != nil {
+			security.RecordAudit(r, "smart_test_start", "fail", body.Type+": "+err.Error())
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		security.RecordAudit(r, "smart_test_start", "ok", "SMART "+body.Type+" self-test started")
+		writeJSON(w, http.StatusAccepted, map[string]string{"status": "started", "type": body.Type})
+	}))
+
+	mux.HandleFunc("POST /api/smart/abort", guard(func(w http.ResponseWriter, r *http.Request) {
+		if err := collector.AbortSmartTest(); err != nil {
+			security.RecordAudit(r, "smart_test_abort", "fail", err.Error())
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		security.RecordAudit(r, "smart_test_abort", "ok", "SMART self-test aborted")
+		writeJSON(w, http.StatusOK, map[string]string{"status": "aborted"})
+	}))
+
+	mux.HandleFunc("GET /api/backups", guard(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, collector.GetBackups())
+	}))
+
+	mux.HandleFunc("POST /api/backups/config", guard(func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, 8192)
+		var body struct {
+			OnCalendar     string `json:"on_calendar"`
+			DailyKeepDays  int    `json:"daily_keep_days"`
+			WeeklyKeepDays int    `json:"weekly_keep_days"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "payload tidak valid"})
+			return
+		}
+		if err := collector.UpdateBackupConfig(body.OnCalendar, body.DailyKeepDays, body.WeeklyKeepDays); err != nil {
+			security.RecordAudit(r, "backup_config", "fail", err.Error())
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		security.RecordAudit(r, "backup_config", "ok", body.OnCalendar+" (daily="+strconv.Itoa(body.DailyKeepDays)+", weekly="+strconv.Itoa(body.WeeklyKeepDays)+")")
+		writeJSON(w, http.StatusOK, map[string]string{"status": "saved"})
+	}))
+
+	mux.HandleFunc("POST /api/backups/verify", guard(func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, 4096)
+		var body struct {
+			Tier string `json:"tier"`
+			File string `json:"file"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "payload tidak valid"})
+			return
+		}
+		ok, msg := collector.VerifyBackup(body.Tier, body.File)
+		if ok {
+			security.RecordAudit(r, "backup_verify", "ok", body.Tier+"/"+filepath.Base(body.File))
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": msg})
+			return
+		}
+		security.RecordAudit(r, "backup_verify", "fail", body.Tier+"/"+filepath.Base(body.File))
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "message": msg})
+	}))
+
+	mux.HandleFunc("GET /api/backups/download", guard(func(w http.ResponseWriter, r *http.Request) {
+		tier := r.URL.Query().Get("tier")
+		if tier != "daily" && tier != "weekly" {
+			http.Error(w, "invalid tier", http.StatusBadRequest)
+			return
+		}
+		name := filepath.Base(r.URL.Query().Get("file"))
+		if !strings.HasSuffix(name, ".sql.zst") || strings.Contains(name, "..") {
+			http.Error(w, "invalid filename", http.StatusBadRequest)
+			return
+		}
+		full := filepath.Join(cfg.BackupRoot, tier, name)
+		if !isContainedPath(cfg.BackupRoot, full) {
+			http.Error(w, "forbidden path", http.StatusForbidden)
+			return
+		}
+		if _, err := os.Stat(full); err != nil {
+			http.Error(w, "file not found", http.StatusNotFound)
+			return
+		}
+		security.RecordAudit(r, "backup_download", "ok", tier+"/"+name)
+		w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
+		w.Header().Set("Content-Type", "application/zstd")
+		http.ServeFile(w, r, full)
+	}))
+
+	mux.HandleFunc("POST /api/backups/run", guard(func(w http.ResponseWriter, r *http.Request) {
+		if err := collector.TriggerBackup(); err != nil {
+			security.RecordAudit(r, "backup_run", "fail", err.Error())
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		security.RecordAudit(r, "backup_run", "ok", "Backup manual dipicu")
+		writeJSON(w, http.StatusAccepted, map[string]string{"status": "started"})
+	}))
+
+	mux.HandleFunc("GET /api/notifications", guard(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, collector.GetTelegramLogs())
+	}))
+
+	mux.HandleFunc("GET /api/audit", guard(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, security.GetAudit())
+	}))
+
+	mux.HandleFunc("GET /api/docker/logs", guard(func(w http.ResponseWriter, r *http.Request) {
+		name := r.URL.Query().Get("container")
+		tail, _ := strconv.Atoi(r.URL.Query().Get("tail"))
+		lines, err := collector.GetDockerLogs(name, tail)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"container": name, "lines": lines})
+	}))
+
+	mux.HandleFunc("POST /api/docker/restart", guard(func(w http.ResponseWriter, r *http.Request) {
+		name := r.URL.Query().Get("container")
+		if err := collector.RestartDocker(name); err != nil {
+			security.RecordAudit(r, "docker_restart", "fail", name+": "+err.Error())
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		security.RecordAudit(r, "docker_restart", "ok", name)
+		writeJSON(w, http.StatusOK, map[string]string{"status": "restarted"})
+	}))
+
+	mux.HandleFunc("GET /api/links", guard(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, collector.GetQuickLinks())
+	}))
+
+	mux.HandleFunc("POST /api/links", guard(func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, 16384)
+		var links []QuickLink
+		if err := json.NewDecoder(r.Body).Decode(&links); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "payload tidak valid"})
+			return
+		}
+		for _, l := range links {
+			if !isSafeHTTPURL(l.URL) {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "URL harus http:// atau https://"})
+				return
+			}
+		}
+		_ = collector.SaveQuickLinks(links)
+		security.RecordAudit(r, "links_update", "ok", strconv.Itoa(len(links))+" link")
+		writeJSON(w, http.StatusOK, links)
+	}))
+
+	distFS, err := fs.Sub(embeddedWeb, "web/dist")
+	if err != nil {
+		log.Fatalf("embedded web/dist error: %v", err)
+	}
+	fileServer := http.FileServer(http.FS(distFS))
+
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			http.NotFound(w, r)
+			return
+		}
+		path := strings.TrimPrefix(r.URL.Path, "/")
+		if path != "" {
+			if _, err := fs.Stat(distFS, path); err == nil {
+				fileServer.ServeHTTP(w, r)
+				return
+			}
+		}
+		r.URL.Path = "/"
+		fileServer.ServeHTTP(w, r)
+	})
+
+	srv := &http.Server{
+		Addr:         cfg.ListenAddr,
+		Handler:      withSecurityHeaders(mux),
+		ReadTimeout:  15 * time.Second,
+		WriteTimeout: 60 * time.Second,
+		IdleTimeout:  60 * time.Second,
+	}
+
+	go func() {
+		log.Printf("b860h-panel listening on %s (auth: %v, data: %s)", cfg.ListenAddr, security.Enabled(), cfg.DataDir)
+		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			log.Fatalf("server error: %v", err)
+		}
+	}()
+
+	<-ctx.Done()
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = srv.Shutdown(shutdownCtx)
+}
+
+func writeJSON(w http.ResponseWriter, status int, data any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(data)
+}

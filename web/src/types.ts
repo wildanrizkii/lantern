@@ -1,0 +1,227 @@
+export interface AuthStatus {
+  auth_enabled: boolean;
+  authenticated: boolean;
+}
+
+export interface AuditEntry {
+  time: string;
+  action: string;
+  status: "ok" | "fail" | "warn";
+  ip: string;
+  details: string;
+}
+
+export interface DiskInfo {
+  label: string;
+  mount_point: string;
+  device: string;
+  total_b: number;
+  used_b: number;
+  free_b: number;
+  percent: number;
+}
+
+export interface ContainerInfo {
+  name: string;
+  image: string;
+  status: string;
+  state: string;
+  cpu_perc?: string;
+  mem_usage?: string;
+}
+
+export interface ServiceStatus {
+  name: string;
+  state: string;
+}
+
+export interface NetworkIP {
+  iface: string;
+  ip: string;
+  kind: "lan" | "tailscale";
+}
+
+export interface NetworkInfo {
+  ips: NetworkIP[];
+  internet_ok: boolean;
+  ping_ms: number;
+}
+
+export interface VPSCheck {
+  reachable: boolean;
+  latency_ms: number;
+  host: string;
+  checked_at: string;
+  error?: string;
+}
+
+export interface USBWatchdog {
+  checked_at: string;
+  reset_count: number;
+  error_count: number;
+  last_events: string[];
+}
+
+export interface SystemOverview {
+  demo_mode: boolean;
+  timestamp: string;
+  hostname: string;
+  os: string;
+  kernel: string;
+  arch: string;
+  uptime_sec: number;
+  cpu_percent: number;
+  cpu_cores: number;
+  cpu_freq_mhz: number;
+  load_avg: [number, number, number];
+  soc_temp_c: number;
+  mem_total_b: number;
+  mem_used_b: number;
+  swap_total_b: number;
+  swap_used_b: number;
+  disks: DiskInfo[];
+  net_rx_bps: number;
+  net_tx_bps: number;
+  disk_read_bps: number;
+  disk_write_bps: number;
+  containers: ContainerInfo[];
+  services: ServiceStatus[];
+  network_info: NetworkInfo;
+  lazy_init_running: boolean;
+  hdd_mounted: boolean;
+  hdd_mount_mode: string;
+  usb_driver: string;
+  usb_watchdog: USBWatchdog;
+}
+
+export interface HistoryPoint {
+  time: string;
+  ts: number;
+  cpu_percent: number;
+  mem_percent: number;
+  soc_temp_c: number;
+  hdd_temp_c: number;
+  net_rx_kbps: number;
+  net_tx_kbps: number;
+  disk_read_kbps: number;
+  disk_write_kbps: number;
+}
+
+export interface SmartHistoryPoint {
+  date: string;
+  temp_c: number;
+  load_cycle_count: number;
+  start_stop_count: number;
+  reallocated: number;
+  pending: number;
+}
+
+export interface SmartAttribute {
+  id: number;
+  name: string;
+  value: number;
+  worst: number;
+  threshold: number;
+  raw_value: number;
+  raw_string: string;
+  severity: "ok" | "watch" | "warn";
+  note?: string;
+}
+
+export interface SelfTestEntry {
+  num: number;
+  description: string;
+  status: string;
+  remaining: number;
+  lifetime_hrs: number;
+}
+
+export interface SmartActiveTest {
+  running: boolean;
+  status: string;
+  remaining: number;
+}
+
+export interface SmartReport {
+  demo_mode: boolean;
+  checked_at: string;
+  device: string;
+  model: string;
+  serial: string;
+  capacity_b: number;
+  rpm: number;
+  passed: boolean;
+  temp_c: number;
+  power_on_hrs: number;
+  power_cycles: number;
+  error_count: number;
+  attributes: SmartAttribute[];
+  self_tests: SelfTestEntry[];
+  history: SmartHistoryPoint[];
+  active_test?: SmartActiveTest;
+  error?: string;
+}
+
+export interface BackupFile {
+  name: string;
+  tier: "daily" | "weekly";
+  size_b: number;
+  mod_time: string;
+}
+
+export interface BackupTrendPoint {
+  time: string;
+  name: string;
+  size_mb: number;
+  tier: string;
+}
+
+export interface BackupReport {
+  demo_mode: boolean;
+  checked_at: string;
+  db_name: string;
+  hdd_mounted: boolean;
+  timer_active: boolean;
+  schedule_label: string;
+  on_calendar: string;
+  next_run: string;
+  last_run: string;
+  daily_keep_days: number;
+  weekly_keep_days: number;
+  total_size_b: number;
+  daily_count: number;
+  weekly_count: number;
+  files: BackupFile[];
+  trend: BackupTrendPoint[];
+  logs: string[];
+  vps_check: VPSCheck;
+}
+
+export interface TelegramLogEntry {
+  time: string;
+  type: string;
+  status: string;
+  message: string;
+}
+
+export interface QuickLink {
+  label: string;
+  url: string;
+}
+
+export function formatBytes(bytes: number): string {
+  if (!bytes || bytes <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  const idx = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
+  const val = bytes / Math.pow(1024, idx);
+  return `${val >= 100 ? val.toFixed(0) : val.toFixed(1)} ${units[idx]}`;
+}
+
+export function formatUptime(sec: number): string {
+  const d = Math.floor(sec / 86400);
+  const h = Math.floor((sec % 86400) / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  if (d > 0) return `${d}d ${h}h ${m}m`;
+  if (h > 0) return `${h}h ${m}m`;
+  return `${m}m`;
+}

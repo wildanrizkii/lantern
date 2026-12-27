@@ -1,0 +1,20 @@
+# Dependencies & build outputs
+web/node_modules/
+web/dist/
+dist/
+*.exe
+
+# Local runtime data & secrets
+data/
+*.env
+.env*
+audit.json
+metrics-history.json
+smart-history.json
+links.json
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

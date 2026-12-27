@@ -1,0 +1,352 @@
+import { useEffect, useRef, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  Activity,
+  Database,
+  HardDrive,
+  LogOut,
+  Moon,
+  RefreshCw,
+  Server,
+  Shield,
+  Sun,
+} from "lucide-react";
+import { toast } from "sonner";
+import { OverviewTab } from "./components/OverviewTab";
+import { SmartTab } from "./components/SmartTab";
+import { BackupsTab } from "./components/BackupsTab";
+import { AuditTab } from "./components/AuditTab";
+import { LoginScreen } from "./components/LoginScreen";
+import { AnimatedTabs, type TabItem } from "./components/ui/Tabs";
+import { Button } from "./components/ui/Button";
+import { Select } from "./components/ui/Select";
+import type {
+  AuditEntry,
+  AuthStatus,
+  BackupReport,
+  HistoryPoint,
+  SmartReport,
+  SystemOverview,
+  TelegramLogEntry,
+} from "./types";
+
+type Tab = "overview" | "smart" | "backups" | "audit";
+type RefreshMs = 0 | 5000 | 15000 | 30000;
+
+const VALID_TABS: readonly Tab[] = ["overview", "smart", "backups", "audit"];
+
+function getInitialTab(): Tab {
+  const param = new URLSearchParams(window.location.search).get("tab");
+  return VALID_TABS.includes(param as Tab) ? (param as Tab) : "overview";
+}
+
+const NAV_ITEMS: TabItem<Tab>[] = [
+  { value: "overview", label: "Overview", icon: <Activity aria-hidden="true" className="h-3.5 w-3.5" /> },
+  { value: "smart", label: "SMART", icon: <HardDrive aria-hidden="true" className="h-3.5 w-3.5" /> },
+  { value: "backups", label: "Backup", icon: <Database aria-hidden="true" className="h-3.5 w-3.5" /> },
+  { value: "audit", label: "Audit", icon: <Shield aria-hidden="true" className="h-3.5 w-3.5" /> },
+];
+
+const REFRESH_OPTIONS = [
+  { value: "0", label: "Paused" },
+  { value: "5000", label: "5s" },
+  { value: "15000", label: "15s" },
+  { value: "30000", label: "30s" },
+];
+
+async function fetchJSON<T>(url: string, signal?: AbortSignal): Promise<T> {
+  const res = await fetch(url, { signal });
+  if (res.status === 401) {
+    throw new Error("UNAUTHORIZED");
+  }
+  if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+  return res.json();
+}
+
+export default function App() {
+  const [tab, setTab] = useState<Tab>(getInitialTab);
+  const [range, setRange] = useState<"1h" | "6h" | "24h">("24h");
+  const [refreshMs, setRefreshMs] = useState<RefreshMs>(5000);
+  const [dark, setDark] = useState(true);
+  const queryClient = useQueryClient();
+  const smartReqIdRef = useRef(0);
+
+  const handleTabChange = (nextTab: Tab) => {
+    if (nextTab === tab) return;
+    setTab(nextTab);
+    const url = new URL(window.location.href);
+    url.searchParams.set("tab", nextTab);
+    window.history.pushState({ tab: nextTab }, "", url);
+  };
+
+  useEffect(() => {
+    const onPopState = () => setTab(getInitialTab());
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle("dark", dark);
+  }, [dark]);
+
+  const authQ = useQuery({
+    queryKey: ["auth"],
+    queryFn: ({ signal }) => fetchJSON<AuthStatus>("/api/auth/status", signal),
+    staleTime: 10000,
+  });
+
+  const canFetch = authQ.data?.authenticated === true;
+
+  const overviewQ = useQuery({
+    queryKey: ["overview"],
+    queryFn: ({ signal }) => fetchJSON<SystemOverview>("/api/overview", signal),
+    enabled: canFetch,
+    refetchInterval: refreshMs || false,
+  });
+
+  const historyQ = useQuery({
+    queryKey: ["history", range],
+    queryFn: ({ signal }) => fetchJSON<HistoryPoint[]>(`/api/history?range=${range}`, signal),
+    enabled: canFetch,
+    refetchInterval: refreshMs ? Math.max(refreshMs * 2, 15000) : false,
+  });
+
+  const smartQ = useQuery({
+    queryKey: ["smart"],
+    queryFn: ({ signal }) => fetchJSON<SmartReport>("/api/smart", signal),
+    enabled: canFetch,
+    refetchInterval: refreshMs ? 60000 : false,
+  });
+
+  const backupsQ = useQuery({
+    queryKey: ["backups"],
+    queryFn: ({ signal }) => fetchJSON<BackupReport>("/api/backups", signal),
+    enabled: canFetch,
+    refetchInterval: refreshMs ? 30000 : false,
+  });
+
+  const notifQ = useQuery({
+    queryKey: ["notifications"],
+    queryFn: ({ signal }) => fetchJSON<TelegramLogEntry[]>("/api/notifications", signal),
+    enabled: canFetch,
+    refetchInterval: refreshMs ? 30000 : false,
+  });
+
+  const auditQ = useQuery({
+    queryKey: ["audit"],
+    queryFn: ({ signal }) => fetchJSON<AuditEntry[]>("/api/audit", signal),
+    enabled: canFetch,
+    refetchInterval: refreshMs ? 30000 : false,
+  });
+
+  const triggerMutation = useMutation({
+    mutationFn: async () => {
+      const res = await fetch("/api/backups/run", { method: "POST" });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.error || "Failed to start backup");
+      }
+      return res.json();
+    },
+    onSuccess: () => {
+      toast.success("Manual backup started in background.");
+      setTimeout(() => {
+        queryClient.invalidateQueries({ queryKey: ["backups"] });
+        queryClient.invalidateQueries({ queryKey: ["notifications"] });
+        queryClient.invalidateQueries({ queryKey: ["audit"] });
+      }, 3000);
+    },
+    onError: (err: Error) => {
+      toast.error(err.message);
+    },
+  });
+
+  const refreshSmart = async () => {
+    const reqId = ++smartReqIdRef.current;
+    try {
+      const fresh = await fetchJSON<SmartReport>("/api/smart?refresh=1");
+      if (reqId !== smartReqIdRef.current) return;
+      queryClient.setQueryData(["smart"], fresh);
+      toast.success("SMART data refreshed.");
+    } catch (err) {
+      if (reqId !== smartReqIdRef.current) return;
+      toast.error((err as Error).message || "Failed to refresh SMART data.");
+    }
+  };
+
+  const handleLogout = async () => {
+    await fetch("/api/auth/logout", { method: "POST" });
+    queryClient.clear();
+    authQ.refetch();
+  };
+
+  if (authQ.isLoading) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[var(--bg)] text-sm text-[var(--fg-muted)]">
+        Loading panel...
+      </div>
+    );
+  }
+
+  if (authQ.data?.auth_enabled && !authQ.data.authenticated) {
+    return (
+      <LoginScreen
+        onSuccess={() => {
+          queryClient.invalidateQueries({ queryKey: ["auth"] });
+        }}
+      />
+    );
+  }
+
+  const isDemo = overviewQ.data?.demo_mode;
+  const hddFreeBytes =
+    overviewQ.data?.disks.find((d) => d.mount_point === "/mnt/storage")?.free_b ?? 0;
+
+  const connStatus = overviewQ.isError
+    ? { label: "Offline", dot: "bg-rose-500", text: "text-rose-700 dark:text-rose-300" }
+    : { label: "Online", dot: "bg-emerald-500", text: "text-emerald-700 dark:text-emerald-300" };
+
+  const lastUpdated = overviewQ.dataUpdatedAt
+    ? new Date(overviewQ.dataUpdatedAt).toLocaleTimeString("en-GB", {
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+      })
+    : "-";
+
+  return (
+    <div className="min-h-screen bg-[var(--bg)] text-[var(--fg)]">
+      <header className="sticky top-0 z-20 border-b border-[var(--border)] bg-[var(--surface)]">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-4 px-4 md:grid md:grid-cols-[1fr_auto_1fr] md:flex-nowrap">
+          <div className="flex min-h-[56px] items-center gap-2.5">
+            <Server aria-hidden="true" className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+            <h1 className="text-sm font-semibold tracking-tight whitespace-nowrap">
+              {overviewQ.data?.hostname ?? "b860h-server"}
+            </h1>
+            <span
+              className={`inline-flex min-w-[64px] items-center gap-1.5 text-[11px] font-medium ${connStatus.text}`}
+              title={overviewQ.data ? `Last updated ${lastUpdated}` : undefined}
+            >
+              <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${connStatus.dot}`} aria-hidden="true" />
+              {connStatus.label}
+            </span>
+            {isDemo && (
+              <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-amber-800 dark:text-amber-300">
+                DEMO
+              </span>
+            )}
+          </div>
+
+          <nav
+            aria-label="Primary navigation"
+            className="order-3 w-full border-t border-[var(--border)]/60 md:order-2 md:w-auto md:justify-self-center md:border-t-0"
+          >
+            <AnimatedTabs
+              items={NAV_ITEMS}
+              value={tab}
+              onChange={handleTabChange}
+              variant="underline"
+              size="md"
+              ariaLabel="Primary tabs"
+            />
+          </nav>
+
+          <div className="order-2 flex min-h-[56px] items-center justify-end gap-1 md:order-3 md:justify-self-end">
+            <Select
+              ariaLabel="Auto-refresh interval"
+              variant="ghost"
+              value={String(refreshMs)}
+              options={REFRESH_OPTIONS}
+              onValueChange={(v) => setRefreshMs(Number(v) as RefreshMs)}
+            />
+
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={() => queryClient.invalidateQueries()}
+              aria-label={`Refresh data (last updated ${lastUpdated})`}
+              title={`Last updated: ${lastUpdated}`}
+            >
+              <RefreshCw
+                aria-hidden="true"
+                className={`h-4 w-4 ${
+                  overviewQ.isFetching ? "animate-spin text-[var(--accent)]" : ""
+                }`}
+              />
+            </Button>
+
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={() => setDark((d) => !d)}
+              aria-label="Toggle theme"
+              title={dark ? "Switch to light mode" : "Switch to dark mode"}
+            >
+              {dark ? <Sun aria-hidden="true" className="h-4 w-4" /> : <Moon aria-hidden="true" className="h-4 w-4" />}
+            </Button>
+
+            {authQ.data?.auth_enabled && (
+              <Button
+                variant="danger"
+                size="icon"
+                onClick={handleLogout}
+                aria-label="Sign out"
+                title="Sign out"
+              >
+                <LogOut aria-hidden="true" className="h-4 w-4" />
+              </Button>
+            )}
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto min-h-[calc(100vh-80px)] max-w-6xl px-4 py-5">
+        {overviewQ.isError && (
+          <div className="mb-4 rounded-lg border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-sm text-rose-700 dark:text-rose-300">
+            Connection lost. Retrying automatically. ({(overviewQ.error as Error).message})
+          </div>
+        )}
+
+        <div key={tab} className="tab-panel-enter">
+          {tab === "overview" && overviewQ.data && (
+            <OverviewTab
+              overview={overviewQ.data}
+              history={historyQ.data ?? []}
+              range={range}
+              onRangeChange={setRange}
+              onRefresh={() => queryClient.invalidateQueries({ queryKey: ["overview"] })}
+            />
+          )}
+          {tab === "smart" && smartQ.data && (
+            <SmartTab
+              smart={smartQ.data}
+              isFetching={smartQ.isFetching}
+              authEnabled={Boolean(authQ.data?.auth_enabled)}
+              onRefresh={refreshSmart}
+            />
+          )}
+          {tab === "backups" && backupsQ.data && (
+            <BackupsTab
+              backups={backupsQ.data}
+              notifications={notifQ.data ?? []}
+              hddFreeBytes={hddFreeBytes}
+              isTriggering={triggerMutation.isPending}
+              onRunNow={() => triggerMutation.mutate()}
+              onConfigSaved={() => {
+                queryClient.invalidateQueries({ queryKey: ["backups"] });
+                queryClient.invalidateQueries({ queryKey: ["audit"] });
+              }}
+            />
+          )}
+          {tab === "audit" && (
+            <AuditTab
+              entries={auditQ.data ?? []}
+              authEnabled={Boolean(authQ.data?.auth_enabled)}
+              loading={auditQ.isLoading}
+            />
+          )}
+        </div>
+      </main>
+    </div>
+  );
+}

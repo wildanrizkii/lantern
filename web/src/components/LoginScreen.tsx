@@ -1,0 +1,101 @@
+import { useState } from "react";
+import { Eye, EyeOff, Lock, Server } from "lucide-react";
+import { Button } from "./ui/Button";
+import { Input } from "./ui/Input";
+
+interface Props {
+  onSuccess: () => void;
+}
+
+export function LoginScreen({ onSuccess }: Props) {
+  const [password, setPassword] = useState("");
+  const [show, setShow] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError("");
+    setLoading(true);
+    try {
+      const res = await fetch("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(body.error || "Sign in failed");
+        return;
+      }
+      onSuccess();
+    } catch {
+      setError("Unable to reach server");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="flex min-h-screen items-center justify-center bg-[var(--bg)] px-4 text-[var(--fg)]">
+      <div className="w-full max-w-sm rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 shadow-xl">
+        <div className="mb-5 flex items-center gap-3">
+          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-teal-500/15 text-[var(--accent)]">
+            <Server aria-hidden="true" className="h-5 w-5" />
+          </div>
+          <div>
+            <h1 className="text-base font-bold tracking-tight">b860h-server</h1>
+            <p className="text-xs text-[var(--fg-muted)]">Enter your panel password or PIN</p>
+          </div>
+        </div>
+
+        <form onSubmit={submit} className="space-y-4">
+          <label className="block">
+            <span className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-[var(--fg-muted)]">
+              <Lock aria-hidden="true" className="h-3.5 w-3.5" />
+              Password / PIN
+            </span>
+            <div className="relative">
+              <Input
+                type={show ? "text" : "password"}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                autoFocus
+                required
+                placeholder="Enter password"
+                className="min-h-[44px] pr-10 text-sm"
+              />
+              <button
+                type="button"
+                onClick={() => setShow((v) => !v)}
+                aria-label={show ? "Hide password" : "Show password"}
+                className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-1.5 text-[var(--fg-muted)] hover:text-[var(--fg)]"
+              >
+                {show ? <EyeOff aria-hidden="true" className="h-4 w-4" /> : <Eye aria-hidden="true" className="h-4 w-4" />}
+              </button>
+            </div>
+          </label>
+
+          {error && (
+            <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-700 dark:text-rose-300">
+              {error}
+            </div>
+          )}
+
+          <Button
+            type="submit"
+            variant="primary"
+            disabled={loading || !password}
+            className="min-h-[44px] w-full text-sm font-semibold"
+          >
+            {loading ? "Verifying..." : "Sign In"}
+          </Button>
+        </form>
+
+        <p className="mt-4 text-center text-[11px] text-[var(--fg-muted)]">
+          Protected with HttpOnly sessions and a 5-attempt / 5-minute lockout.
+        </p>
+      </div>
+    </div>
+  );
+}

@@ -47,16 +47,16 @@ export function LoginScreen({ onSuccess }: Props) {
 
   return (
     <div className="flex min-h-dvh items-center justify-center bg-[var(--bg)] px-4 py-6 text-[var(--fg)]">
-      <div className="w-full max-w-sm rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 shadow-xl">
+      <div className="w-full max-w-sm rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
         <div className="mb-6 flex flex-col items-center text-center">
-          <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-teal-500/12 text-[var(--accent)] ring-1 ring-[var(--accent)]/20">
+          <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--surface-elevated)] text-[var(--accent)]">
             <LanternLogo className="h-7 w-7" />
           </div>
           <h1
-            style={{ fontFamily: '"Bahnschrift", "Avenir Next", "Segoe UI", system-ui, sans-serif' }}
-            className="text-2xl font-semibold tracking-[0.06em] text-[var(--fg)]"
+            style={{ fontFamily: '"Bahnschrift", "Inter", system-ui, sans-serif' }}
+            className="text-2xl font-semibold tracking-[0.04em] text-[var(--fg)]"
           >
-            lantern<span className="text-amber-500">.</span>
+            lantern<span className="text-[var(--accent)]">.</span>
           </h1>
           <p className="mt-1 text-xs text-[var(--fg-muted)]">Enter your password or PIN to continue</p>
         </div>

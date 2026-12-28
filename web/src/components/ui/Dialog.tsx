@@ -15,15 +15,15 @@ export function DialogContent({
 }: Omit<DialogPrimitive.DialogContentProps, "title"> & { title: React.ReactNode }) {
   return (
     <DialogPrimitive.Portal>
-      <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs" />
+      <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/70 backdrop-blur-[2px]" />
       <DialogPrimitive.Content
         className={cn(
-          "fixed left-1/2 top-1/2 z-50 flex max-h-[82vh] w-[calc(100%-2rem)] max-w-2xl -translate-x-1/2 -translate-y-1/2 flex-col rounded-xl border border-[var(--border)] bg-[var(--surface)] text-[var(--fg)] shadow-2xl outline-none",
+          "fixed left-1/2 top-1/2 z-50 flex max-h-[84vh] w-[calc(100%-2rem)] max-w-2xl -translate-x-1/2 -translate-y-1/2 flex-col rounded-xl border border-[var(--border)] bg-[var(--surface)] text-[var(--fg)] shadow-2xl outline-none",
           className
         )}
         {...props}
       >
-        <div className="flex items-center justify-between px-4 pt-4 pb-1">
+        <div className="flex items-center justify-between border-b border-[var(--border)] px-4 py-3">
           <DialogPrimitive.Title className="flex items-center gap-2 text-sm font-semibold">
             {title}
           </DialogPrimitive.Title>

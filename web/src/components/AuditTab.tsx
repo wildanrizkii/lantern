@@ -47,7 +47,7 @@ export function AuditTab({ data, authEnabled, loading, isFetching, onPageChange 
 
         <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4">
           <div className="text-xs text-[var(--fg-muted)]">Audit Records</div>
-          <div className="mt-1.5 text-2xl font-bold tabular-nums">{total}</div>
+          <div className="mt-1.5 font-mono text-2xl font-semibold tracking-tight tabular-nums">{total}</div>
           <p className="mt-1 text-xs text-[var(--fg-muted)]">
             Rolling log of the latest 200 sensitive actions.
           </p>
@@ -80,7 +80,7 @@ export function AuditTab({ data, authEnabled, loading, isFetching, onPageChange 
             No audit events recorded yet (sign-in, manual backup, schedule edits, container restarts).
           </p>
         ) : (
-          <div className={`overflow-x-auto transition-opacity ${isFetching ? "opacity-75" : "opacity-100"}`}>
+          <div tabIndex={0} role="region" aria-label="Audit trail table" className={`overflow-x-auto transition-opacity ${isFetching ? "opacity-75" : "opacity-100"}`}>
             <table className="w-full min-w-[600px] border-collapse text-left text-xs">
               <thead>
                 <tr className="border-b border-[var(--border)] text-[var(--fg-muted)]">

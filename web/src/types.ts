@@ -1,3 +1,20 @@
+export type NavTab =
+  | "overview"
+  | "servers"
+  | "vps"
+  | "stb"
+  | "network"
+  | "storage"
+  | "docker"
+  | "services"
+  | "alerts"
+  | "settings"
+  | "backups"
+  | "smart"
+  | "audit";
+
+export type HistoryRange = "1h" | "6h" | "24h" | "7d";
+
 export interface AuthStatus {
   auth_enabled: boolean;
   authenticated: boolean;
@@ -20,6 +37,7 @@ export interface DiskInfo {
   label: string;
   mount_point: string;
   device: string;
+  fs_type?: string;
   total_b: number;
   used_b: number;
   free_b: number;
@@ -88,15 +106,20 @@ export interface SystemOverview {
   cpu_percent: number;
   cpu_cores: number;
   cpu_freq_mhz: number;
+  cpu_per_core?: number[];
+  cpu_model?: string;
   load_avg: [number, number, number];
   soc_temp_c: number;
   mem_total_b: number;
   mem_used_b: number;
+  mem_avail_b?: number;
+  mem_cached_b?: number;
   swap_total_b: number;
   swap_used_b: number;
   disks: DiskInfo[];
   net_rx_bps: number;
   net_tx_bps: number;
+  active_sockets?: number;
   disk_read_bps: number;
   disk_write_bps: number;
   containers: ContainerInfo[];
@@ -241,9 +264,12 @@ export interface PaginatedResult<T> {
   total_pages: number;
 }
 
+export type NodeRole = "stb" | "vps";
+
 export interface NodeSummary {
   id: string;
   name: string;
+  role?: NodeRole;
   is_local: boolean;
   status: "online" | "stale" | "offline";
   last_seen: string;
@@ -255,6 +281,56 @@ export interface NodeSummary {
   mem_percent?: number;
   disk_percent?: number;
   temp_c?: number;
+}
+
+export interface FleetNode {
+  summary: NodeSummary;
+  overview?: SystemOverview;
+}
+
+export interface FleetResponse {
+  nodes: FleetNode[];
+}
+
+export interface AlertItem {
+  id: string;
+  key: string;
+  node_id?: string;
+  severity: "warning" | "critical" | "info";
+  source: string;
+  title: string;
+  message: string;
+  metric_value?: string;
+  threshold?: string;
+  triggered_at: string;
+  acknowledged: boolean;
+}
+
+export interface AlertRuleStatus {
+  key: string;
+  name: string;
+  condition: string;
+  enabled: boolean;
+  firing: boolean;
+}
+
+export interface AlertsReport {
+  active_count: number;
+  unacked_count: number;
+  critical_count: number;
+  active: AlertItem[];
+  rules: AlertRuleStatus[];
+  acknowledged_keys: string[];
+}
+
+export interface ProbeResult {
+  target: string;
+  kind: "systemd" | "tcp" | "ping";
+  ok: boolean;
+  state: string;
+  latency_ms: number;
+  checked_at: string;
+  error?: string;
 }
 
 export interface NotificationSettings {
@@ -293,6 +369,11 @@ export function formatBytes(bytes: number): string {
   const idx = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
   const val = bytes / Math.pow(1024, idx);
   return `${val >= 100 ? val.toFixed(0) : val.toFixed(1)} ${units[idx]}`;
+}
+
+export function formatRate(bytesPerSec: number): string {
+  if (!bytesPerSec || bytesPerSec <= 0) return "0 B/s";
+  return `${formatBytes(bytesPerSec)}/s`;
 }
 
 export function formatUptime(sec: number): string {

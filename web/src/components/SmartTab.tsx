@@ -266,7 +266,7 @@ export function SmartTab({ smart, isFetching, authEnabled, onRefresh }: Props) {
           <HardDrive aria-hidden="true" className="h-4 w-4 text-[var(--accent)]" />
           SMART Attributes
         </h3>
-        <div className="overflow-x-auto">
+        <div tabIndex={0} role="region" aria-label="SMART attributes table" className="overflow-x-auto">
           <table className="w-full min-w-[600px] border-collapse text-left text-xs">
             <thead>
               <tr className="border-b border-[var(--border)] text-[var(--fg-muted)]">
@@ -309,7 +309,7 @@ export function SmartTab({ smart, isFetching, authEnabled, onRefresh }: Props) {
       {(smart.self_tests ?? []).length > 0 && (
         <section className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4">
           <h3 className="mb-3 text-sm font-semibold">Self-Test History</h3>
-          <div className="overflow-x-auto">
+          <div tabIndex={0} role="region" aria-label="SMART attributes table" className="overflow-x-auto">
             <table className="w-full min-w-[520px] border-collapse text-left text-xs">
               <thead>
                 <tr className="border-b border-[var(--border)] text-[var(--fg-muted)]">
@@ -435,10 +435,10 @@ export function SmartTab({ smart, isFetching, authEnabled, onRefresh }: Props) {
 
 function StatTile({ label, value, note }: { label: string; value: string; note: string }) {
   return (
-    <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3.5">
-      <div className="text-xs text-[var(--fg-muted)]">{label}</div>
-      <div className="mt-1 text-xl font-bold tabular-nums">{value}</div>
-      <div className="mt-1 text-xs text-[var(--fg-muted)]">{note}</div>
+    <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 transition-colors hover:border-[var(--border-strong)]">
+      <div className="text-xs font-medium text-[var(--fg-muted)]">{label}</div>
+      <div className="mt-1.5 font-mono text-2xl font-semibold tracking-tight tabular-nums">{value}</div>
+      <div className="mt-1.5 text-xs text-[var(--fg-muted)]">{note}</div>
     </div>
   );
 }

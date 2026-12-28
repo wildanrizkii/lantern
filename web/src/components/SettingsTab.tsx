@@ -768,15 +768,15 @@ export function SettingsTab({
       <section className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 lg:col-span-2">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-start gap-3">
-            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-teal-500/12 text-[var(--accent)] ring-1 ring-[var(--accent)]/20">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--surface-elevated)] text-[var(--accent)]">
               <LanternLogo className="h-6 w-6" />
             </div>
             <div>
               <h2
-                style={{ fontFamily: '"Bahnschrift", "Avenir Next", "Segoe UI", system-ui, sans-serif' }}
-                className="text-lg font-semibold leading-tight tracking-[0.05em] text-[var(--fg)]"
+                style={{ fontFamily: '"Bahnschrift", "Inter", system-ui, sans-serif' }}
+                className="text-lg font-semibold leading-tight tracking-[0.04em] text-[var(--fg)]"
               >
-                lantern<span className="text-amber-500">.</span>
+                lantern<span className="text-[var(--accent)]">.</span>
               </h2>
               <p className="mt-1 max-w-2xl text-xs text-[var(--fg-muted)]">
                 Lightweight single-binary home server and multi-server monitoring dashboard built for Armbian / Linux hosts. Tracks system metrics, processes, Docker, systemd, SMART health, PostgreSQL backups, and Telegram alerts with a minimal footprint.
@@ -886,7 +886,7 @@ function NotifRow({
             onChange={(e) => onThresholdChange(Number(e.target.value))}
             onBlur={onThresholdBlur}
             aria-label={label}
-            className="min-h-[30px] w-16 px-2 text-right"
+            className="min-h-[30px] w-16 px-2 text-right font-mono tabular-nums"
           />
         )}
         <Switch checked={checked} onCheckedChange={onChange} ariaLabel={label} disabled={disabled} />

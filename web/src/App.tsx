@@ -1,34 +1,24 @@
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  Activity,
-  Copy,
-  Database,
-  HardDrive,
-  KeyRound,
-  LogOut,
-  Moon,
-  RefreshCw,
-  Settings,
-  Shield,
-  Sun,
-} from "lucide-react";
 import { toast } from "sonner";
-import { copyToClipboard } from "./lib/utils";
 import { LoginScreen } from "./components/LoginScreen";
-import { buildAgentSnippet, NodesBar } from "./components/NodesBar";
-import { AnimatedTabs, type TabItem } from "./components/ui/Tabs";
+import { AppShell, type RefreshMs } from "./components/layout/AppShell";
 import { Button } from "./components/ui/Button";
-import { Select } from "./components/ui/Select";
-import { LanternLogo } from "./components/ui/LanternLogo";
 import { Dialog, DialogContent } from "./components/ui/Dialog";
+import { LanternLogo } from "./components/ui/LanternLogo";
 import { DashboardSkeleton } from "./components/ui/Skeleton";
 import type {
+  AlertsReport,
   AuditEntry,
   AuthSettings,
   AuthStatus,
   BackupReport,
+  FleetNode,
+  FleetResponse,
   HistoryPoint,
+  HistoryRange,
+  NavTab,
+  NodeRole,
   NodeSummary,
   NotificationSettings,
   PaginatedResult,
@@ -39,8 +29,32 @@ import type {
   TelegramLogEntry,
 } from "./types";
 
-const OverviewTab = lazy(() =>
-  import("./components/OverviewTab").then((m) => ({ default: m.OverviewTab }))
+const OverviewView = lazy(() =>
+  import("./components/views/OverviewView").then((m) => ({ default: m.OverviewView }))
+);
+const ServersView = lazy(() =>
+  import("./components/views/ServersView").then((m) => ({ default: m.ServersView }))
+);
+const VpsMonitoringView = lazy(() =>
+  import("./components/views/VpsMonitoringView").then((m) => ({ default: m.VpsMonitoringView }))
+);
+const StbMonitoringView = lazy(() =>
+  import("./components/views/StbMonitoringView").then((m) => ({ default: m.StbMonitoringView }))
+);
+const NetworkView = lazy(() =>
+  import("./components/views/NetworkView").then((m) => ({ default: m.NetworkView }))
+);
+const StorageView = lazy(() =>
+  import("./components/views/StorageView").then((m) => ({ default: m.StorageView }))
+);
+const DockerView = lazy(() =>
+  import("./components/views/DockerView").then((m) => ({ default: m.DockerView }))
+);
+const ServicesView = lazy(() =>
+  import("./components/views/ServicesView").then((m) => ({ default: m.ServicesView }))
+);
+const AlertsView = lazy(() =>
+  import("./components/views/AlertsView").then((m) => ({ default: m.AlertsView }))
 );
 const SmartTab = lazy(() =>
   import("./components/SmartTab").then((m) => ({ default: m.SmartTab }))
@@ -55,14 +69,25 @@ const SettingsTab = lazy(() =>
   import("./components/SettingsTab").then((m) => ({ default: m.SettingsTab }))
 );
 
-type Tab = "overview" | "smart" | "backups" | "audit" | "settings";
-type RefreshMs = 0 | 5000 | 15000 | 30000;
+const VALID_TABS: readonly NavTab[] = [
+  "overview",
+  "servers",
+  "vps",
+  "stb",
+  "network",
+  "storage",
+  "docker",
+  "services",
+  "alerts",
+  "settings",
+  "backups",
+  "smart",
+  "audit",
+];
 
-const VALID_TABS: readonly Tab[] = ["overview", "smart", "backups", "audit", "settings"];
-
-function getInitialTab(): Tab {
+function getInitialTab(): NavTab {
   const param = new URLSearchParams(window.location.search).get("tab");
-  return VALID_TABS.includes(param as Tab) ? (param as Tab) : "overview";
+  return VALID_TABS.includes(param as NavTab) ? (param as NavTab) : "overview";
 }
 
 function getInitialNode(): string {
@@ -81,20 +106,9 @@ function getInitialDark(): boolean {
   return true;
 }
 
-const NAV_ITEMS: TabItem<Tab>[] = [
-  { value: "overview", label: "Overview", icon: <Activity aria-hidden="true" className="h-3.5 w-3.5" /> },
-  { value: "smart", label: "SMART", icon: <HardDrive aria-hidden="true" className="h-3.5 w-3.5" /> },
-  { value: "backups", label: "Backup", icon: <Database aria-hidden="true" className="h-3.5 w-3.5" /> },
-  { value: "audit", label: "Audit", icon: <Shield aria-hidden="true" className="h-3.5 w-3.5" /> },
-  { value: "settings", label: "Settings", icon: <Settings aria-hidden="true" className="h-3.5 w-3.5" /> },
-];
-
-const REFRESH_OPTIONS = [
-  { value: "0", label: "Paused" },
-  { value: "5000", label: "5s" },
-  { value: "15000", label: "15s" },
-  { value: "30000", label: "30s" },
-];
+function getNodeRole(summary: NodeSummary): NodeRole {
+  return summary.role ?? (summary.is_local ? "stb" : "vps");
+}
 
 async function fetchJSON<T>(url: string, signal?: AbortSignal): Promise<T> {
   const res = await fetch(url, { signal });
@@ -106,16 +120,8 @@ async function fetchJSON<T>(url: string, signal?: AbortSignal): Promise<T> {
 }
 
 export default function App() {
-  const [tab, setTab] = useState<Tab>(getInitialTab);
+  const [tab, setTab] = useState<NavTab>(getInitialTab);
   const [selectedNode, setSelectedNode] = useState<string>(getInitialNode);
-  const [cachedNames, setCachedNames] = useState<Record<string, string>>(() => {
-    try {
-      const raw = localStorage.getItem("lantern_node_names");
-      return raw ? (JSON.parse(raw) as Record<string, string>) : {};
-    } catch {
-      return {};
-    }
-  });
   const [sessionHint, setSessionHint] = useState<"in" | "out" | null>(() => {
     try {
       const raw = localStorage.getItem("lantern_session_hint");
@@ -125,8 +131,7 @@ export default function App() {
     }
   });
   const [issuedTokens, setIssuedTokens] = useState<Record<string, string>>({});
-  const [rotatingPending, setRotatingPending] = useState(false);
-  const [range, setRange] = useState<"1h" | "6h" | "24h">("24h");
+  const [range, setRange] = useState<HistoryRange>("24h");
   const [refreshMs, setRefreshMs] = useState<RefreshMs>(5000);
   const [notifPage, setNotifPage] = useState(1);
   const [auditPage, setAuditPage] = useState(1);
@@ -134,26 +139,6 @@ export default function App() {
   const [dark, setDark] = useState<boolean>(getInitialDark);
   const queryClient = useQueryClient();
   const smartReqIdRef = useRef(0);
-
-  const handleTabChange = (nextTab: Tab) => {
-    if (nextTab === tab) return;
-    setTab(nextTab);
-    const url = new URL(window.location.href);
-    url.searchParams.set("tab", nextTab);
-    window.history.pushState({ tab: nextTab, node: selectedNode }, "", url);
-  };
-
-  const handleNodeChange = (nextNode: string) => {
-    if (nextNode === selectedNode) return;
-    setSelectedNode(nextNode);
-    const url = new URL(window.location.href);
-    if (nextNode === "local") {
-      url.searchParams.delete("node");
-    } else {
-      url.searchParams.set("node", nextNode);
-    }
-    window.history.pushState({ tab, node: nextNode }, "", url);
-  };
 
   useEffect(() => {
     if ("scrollRestoration" in window.history) {
@@ -172,13 +157,26 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    const scheme = dark ? "dark" : "light";
     document.documentElement.classList.toggle("dark", dark);
+    const meta = document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]');
+    if (meta) meta.content = scheme;
     try {
-      localStorage.setItem("lantern_theme", dark ? "dark" : "light");
+      localStorage.setItem("lantern_theme", scheme);
     } catch {
       // ignore storage errors
     }
   }, [dark]);
+
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === "lantern_theme" && (e.newValue === "dark" || e.newValue === "light")) {
+        setDark(e.newValue === "dark");
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
 
   const authQ = useQuery({
     queryKey: ["auth"],
@@ -200,45 +198,120 @@ export default function App() {
 
   const canFetch = authQ.data?.authenticated === true;
 
-  const nodesQ = useQuery({
-    queryKey: ["nodes"],
-    queryFn: ({ signal }) => fetchJSON<NodeSummary[]>("/api/nodes", signal),
-    enabled: canFetch,
-    refetchInterval: refreshMs ? 15000 : false,
-  });
-
-  useEffect(() => {
-    if (!nodesQ.data) return;
-    setCachedNames((prev) => {
-      const next = { ...prev };
-      let changed = false;
-      for (const n of nodesQ.data) {
-        if (next[n.id] !== n.name) {
-          next[n.id] = n.name;
-          changed = true;
-        }
-      }
-      if (changed) {
-        try {
-          localStorage.setItem("lantern_node_names", JSON.stringify(next));
-        } catch {
-          // ignore storage quota errors
-        }
-      }
-      return changed ? next : prev;
-    });
-  }, [nodesQ.data]);
-
-  const overviewQ = useQuery({
-    queryKey: ["overview", selectedNode],
-    queryFn: ({ signal }) => fetchJSON<SystemOverview>(`/api/overview?node=${encodeURIComponent(selectedNode)}`, signal),
+  const fleetQ = useQuery({
+    queryKey: ["fleet"],
+    queryFn: ({ signal }) => fetchJSON<FleetResponse>("/api/fleet", signal),
     enabled: canFetch,
     refetchInterval: refreshMs || false,
   });
 
+  const fleet: FleetNode[] = fleetQ.data?.nodes ?? [];
+
+  const nodesList = useMemo<NodeSummary[]>(
+    () => fleet.map((n) => n.summary),
+    [fleet]
+  );
+
+  useEffect(() => {
+    if (nodesList.length === 0) return;
+    try {
+      const cached: Record<string, string> = {};
+      for (const n of nodesList) cached[n.id] = n.name;
+      localStorage.setItem("lantern_node_names", JSON.stringify(cached));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [nodesList]);
+
+  const resolvedNodeId = useMemo(() => {
+    if (fleet.length === 0) return selectedNode;
+    if (fleet.some((n) => n.summary.id === selectedNode)) return selectedNode;
+    return fleet[0].summary.id;
+  }, [fleet, selectedNode]);
+
+  const activeNode = useMemo(
+    () => fleet.find((n) => n.summary.id === resolvedNodeId) ?? fleet[0],
+    [fleet, resolvedNodeId]
+  );
+
+  const pushNavState = (nextTab: NavTab, nextNode: string) => {
+    if (nextTab === tab && nextNode === selectedNode) return;
+    setTab(nextTab);
+    setSelectedNode(nextNode);
+    const url = new URL(window.location.href);
+    url.searchParams.set("tab", nextTab);
+    if (nextNode === "local") {
+      url.searchParams.delete("node");
+    } else {
+      url.searchParams.set("node", nextNode);
+    }
+    window.history.pushState({ tab: nextTab, node: nextNode }, "", url);
+  };
+
+  // Opsi 2A: Switching to STB/VPS Monitoring syncs active node to a matching role node.
+  const handleTabChange = (nextTab: NavTab, explicitNodeId?: string) => {
+    if (explicitNodeId !== undefined) {
+      pushNavState(nextTab, explicitNodeId);
+      return;
+    }
+    let nextNode = resolvedNodeId;
+    if (nextTab === "stb" && fleet.length > 0) {
+      const current = fleet.find((n) => n.summary.id === resolvedNodeId);
+      if (!current || getNodeRole(current.summary) !== "stb") {
+        const firstSTB = fleet.find((n) => getNodeRole(n.summary) === "stb");
+        if (firstSTB) nextNode = firstSTB.summary.id;
+      }
+    } else if (nextTab === "vps" && fleet.length > 0) {
+      const current = fleet.find((n) => n.summary.id === resolvedNodeId);
+      if (!current || getNodeRole(current.summary) !== "vps") {
+        const firstVPS = fleet.find((n) => getNodeRole(n.summary) === "vps");
+        if (firstVPS) nextNode = firstVPS.summary.id;
+      }
+    }
+    pushNavState(nextTab, nextNode);
+  };
+
+  // Opsi 2A: Changing global node switcher auto-syncs STB <-> VPS Monitoring views.
+  const handleNodeChange = (nextNodeId: string) => {
+    const target = fleet.find((n) => n.summary.id === nextNodeId);
+    let nextTab = tab;
+    if (target) {
+      const targetRole = getNodeRole(target.summary);
+      if (tab === "stb" && targetRole === "vps") {
+        nextTab = "vps";
+      } else if (tab === "vps" && targetRole === "stb") {
+        nextTab = "stb";
+      }
+    }
+    pushNavState(nextTab, nextNodeId);
+  };
+
+  const historyTargetNode = useMemo(() => {
+    if (tab === "stb") {
+      const match = fleet.find((n) => n.summary.id === resolvedNodeId && getNodeRole(n.summary) === "stb");
+      return match?.summary.id ?? fleet.find((n) => getNodeRole(n.summary) === "stb")?.summary.id ?? resolvedNodeId;
+    }
+    if (tab === "vps") {
+      const match = fleet.find((n) => n.summary.id === resolvedNodeId && getNodeRole(n.summary) === "vps");
+      return match?.summary.id ?? fleet.find((n) => getNodeRole(n.summary) === "vps")?.summary.id ?? resolvedNodeId;
+    }
+    return resolvedNodeId;
+  }, [tab, fleet, resolvedNodeId]);
+
   const historyQ = useQuery({
-    queryKey: ["history", selectedNode, range],
-    queryFn: ({ signal }) => fetchJSON<HistoryPoint[]>(`/api/history?node=${encodeURIComponent(selectedNode)}&range=${range}`, signal),
+    queryKey: ["history", historyTargetNode, range],
+    queryFn: ({ signal }) =>
+      fetchJSON<HistoryPoint[]>(
+        `/api/history?node=${encodeURIComponent(historyTargetNode)}&range=${range}`,
+        signal
+      ),
+    enabled: canFetch,
+    refetchInterval: refreshMs ? Math.max(refreshMs * 2, 15000) : false,
+  });
+
+  const alertsQ = useQuery({
+    queryKey: ["alerts"],
+    queryFn: ({ signal }) => fetchJSON<AlertsReport>("/api/alerts", signal),
     enabled: canFetch,
     refetchInterval: refreshMs ? Math.max(refreshMs * 2, 15000) : false,
   });
@@ -276,7 +349,7 @@ export default function App() {
   const telegramConfigQ = useQuery({
     queryKey: ["telegram-config"],
     queryFn: ({ signal }) => fetchJSON<TelegramConfigStatus>("/api/notifications/telegram", signal),
-    enabled: canFetch && tab === "settings",
+    enabled: canFetch && (tab === "settings" || tab === "alerts"),
     staleTime: 30000,
   });
 
@@ -301,6 +374,27 @@ export default function App() {
     enabled: canFetch,
     placeholderData: keepPreviousData,
     refetchInterval: refreshMs ? 30000 : false,
+  });
+
+  const ackAlertMutation = useMutation({
+    mutationFn: async ({ key, acknowledged }: { key: string; acknowledged: boolean }) => {
+      const res = await fetch("/api/alerts/ack", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ key, acknowledged }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error || "Failed to update alert state");
+      return body as AlertsReport;
+    },
+    onSuccess: (report, vars) => {
+      queryClient.setQueryData(["alerts"], report);
+      queryClient.invalidateQueries({ queryKey: ["audit"] });
+      toast.success(vars.acknowledged ? "Alert acknowledged." : "Alert unacknowledged.");
+    },
+    onError: (err: Error) => {
+      toast.error(err.message);
+    },
   });
 
   const triggerMutation = useMutation({
@@ -380,240 +474,219 @@ export default function App() {
 
   const isAuthLoading = authQ.isLoading;
   const authEnabled = Boolean(authQ.data?.auth_enabled);
+  const localNode = fleet.find((n) => n.summary.is_local);
+  const localOV: SystemOverview | undefined = localNode?.overview;
+  const isDemo = Boolean(localOV?.demo_mode);
+  const hddFreeBytes = localOV?.disks?.find((d) => d.mount_point === "/mnt/storage")?.free_b ?? 0;
+  const socThreshold = notifSettingsQ.data?.soc_temp_threshold ?? 70;
+  const onlineCount = nodesList.filter((n) => n.status === "online").length;
 
-  const activeNodeObj = nodesQ.data?.find((n) => n.id === selectedNode);
-  const headerTitle =
-    activeNodeObj?.name ??
-    cachedNames[selectedNode] ??
-    (selectedNode === "local" ? overviewQ.data?.hostname ?? "b860h-server" : selectedNode);
-
-  const isDemo = overviewQ.data?.demo_mode;
-  const hddFreeBytes =
-    overviewQ.data?.disks.find((d) => d.mount_point === "/mnt/storage")?.free_b ?? 0;
-
-  const connStatus =
-    activeNodeObj && !activeNodeObj.is_local
-      ? activeNodeObj.status === "online"
-        ? { label: "Online", dot: "bg-emerald-500", text: "text-emerald-700 dark:text-emerald-300" }
-        : activeNodeObj.status === "stale"
-        ? { label: "Stale", dot: "bg-amber-500", text: "text-amber-800 dark:text-amber-300" }
-        : { label: "Offline", dot: "bg-rose-500", text: "text-rose-700 dark:text-rose-300" }
-      : overviewQ.isError
-      ? { label: "Offline", dot: "bg-rose-500", text: "text-rose-700 dark:text-rose-300" }
-      : { label: "Online", dot: "bg-emerald-500", text: "text-emerald-700 dark:text-emerald-300" };
-
-  const rotatePendingToken = async (nodeId: string) => {
-    setRotatingPending(true);
-    try {
-      const res = await fetch(`/api/nodes/${encodeURIComponent(nodeId)}/rotate`, { method: "POST" });
-      const body = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(body.error || "Failed to generate token");
-      setIssuedTokens((prev) => ({ ...prev, [nodeId]: body.token }));
-      queryClient.invalidateQueries({ queryKey: ["audit"] });
-      toast.success("New token generated.");
-    } catch (err) {
-      toast.error((err as Error).message);
-    } finally {
-      setRotatingPending(false);
-    }
-  };
-
-  const copySnippet = async (label: string, text: string) => {
-    const ok = await copyToClipboard(text);
-    if (ok) {
-      toast.success(`${label} copied.`);
-    } else {
-      toast.error("Failed to copy. Please select and copy manually.");
-    }
-  };
-
-  const lastUpdated = overviewQ.dataUpdatedAt
-    ? new Date(overviewQ.dataUpdatedAt).toLocaleTimeString("en-GB", {
+  const lastUpdated = fleetQ.dataUpdatedAt
+    ? new Date(fleetQ.dataUpdatedAt).toLocaleTimeString("en-GB", {
         hour: "2-digit",
         minute: "2-digit",
         second: "2-digit",
       })
     : "-";
 
+  const refreshFleet = () => {
+    queryClient.invalidateQueries({ queryKey: ["fleet"] });
+    queryClient.invalidateQueries({ queryKey: ["alerts"] });
+    queryClient.invalidateQueries({ queryKey: ["audit"] });
+  };
+
   return (
-    <div className="flex min-h-dvh flex-col bg-[var(--bg)] text-[var(--fg)]">
-      <header className="sticky top-0 z-20 border-b border-[var(--border)] bg-[var(--surface)]">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-3 px-4 lg:grid lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] lg:flex-nowrap">
-          <div className="flex min-h-[56px] min-w-0 items-center gap-1.5">
-            <LanternLogo className="h-5 w-5 shrink-0 text-[var(--accent)]" />
-            <h1
-              title={headerTitle}
-              className="min-w-0 max-w-[160px] truncate text-sm font-semibold tracking-tight sm:max-w-[220px] lg:max-w-[180px]"
-            >
-              {headerTitle}
-            </h1>
-            <span
-              className={`inline-flex shrink-0 items-center gap-1.5 text-[11px] font-medium xl:min-w-[64px] ${connStatus.text}`}
-              title={`${connStatus.label}${overviewQ.data ? ` · Last updated ${lastUpdated}` : ""}`}
-              aria-label={`Status: ${connStatus.label}`}
-            >
-              <span className={`h-2 w-2 shrink-0 rounded-full ${connStatus.dot}`} aria-hidden="true" />
-              <span className="hidden xl:inline">{connStatus.label}</span>
-            </span>
-            {isDemo && (
-              <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-amber-800 dark:text-amber-300">
-                DEMO
-              </span>
-            )}
-          </div>
-
-          <nav
-            aria-label="Primary navigation"
-            className="order-3 w-full border-t border-[var(--border)]/60 lg:order-2 lg:w-auto lg:justify-self-center lg:border-t-0"
-          >
-            <AnimatedTabs
-              items={NAV_ITEMS}
-              value={tab}
-              onChange={handleTabChange}
-              variant="underline"
-              size="md"
-              ariaLabel="Primary tabs"
-            />
-          </nav>
-
-          <div className="order-2 flex min-h-[56px] shrink-0 items-center justify-end gap-1 lg:order-3 lg:justify-self-end">
-            <Select
-              ariaLabel="Auto-refresh interval"
-              variant="ghost"
-              value={String(refreshMs)}
-              options={REFRESH_OPTIONS}
-              onValueChange={(v) => setRefreshMs(Number(v) as RefreshMs)}
-            />
-
-            <Button
-              variant="ghost"
-              size="icon"
-              onClick={() => queryClient.invalidateQueries()}
-              aria-label={`Refresh data (last updated ${lastUpdated})`}
-              title={`Last updated: ${lastUpdated}`}
-            >
-              <RefreshCw
-                aria-hidden="true"
-                className={`h-4 w-4 ${
-                  overviewQ.isFetching ? "animate-spin text-[var(--accent)]" : ""
-                }`}
-              />
-            </Button>
-
-            <Button
-              variant="ghost"
-              size="icon"
-              onClick={() => setDark((d) => !d)}
-              aria-label="Toggle theme"
-              title={dark ? "Switch to light mode" : "Switch to dark mode"}
-            >
-              {dark ? <Sun aria-hidden="true" className="h-4 w-4" /> : <Moon aria-hidden="true" className="h-4 w-4" />}
-            </Button>
-
-            {authEnabled && (
-              <Button
-                variant="danger"
-                size="icon"
-                onClick={() => setLogoutOpen(true)}
-                aria-label="Sign out"
-                title="Sign out"
-              >
-                <LogOut aria-hidden="true" className="h-4 w-4" />
-              </Button>
-            )}
-          </div>
-        </div>
-      </header>
-
-      <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-5">
-        {overviewQ.isError && selectedNode === "local" && (
-          <div className="mb-4 rounded-lg border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-sm text-rose-700 dark:text-rose-300">
-            Connection lost. Retrying automatically. ({(overviewQ.error as Error).message})
+    <>
+      <AppShell
+        activeTab={tab}
+        onTabChange={(next) => handleTabChange(next)}
+        nodes={nodesList}
+        selectedNode={resolvedNodeId}
+        onSelectNode={handleNodeChange}
+        activeAlerts={alertsQ.data?.active ?? []}
+        recentNotifs={notifQ.data?.items ?? []}
+        alertsUnackedCount={alertsQ.data?.unacked_count ?? 0}
+        onAckAlert={(key, acknowledged) => ackAlertMutation.mutate({ key, acknowledged })}
+        lastUpdated={lastUpdated}
+        isFetching={fleetQ.isFetching}
+        isDemo={isDemo}
+        refreshMs={refreshMs}
+        onRefreshMsChange={setRefreshMs}
+        onRefreshNow={() => queryClient.invalidateQueries()}
+        dark={dark}
+        onToggleDark={() => setDark((d) => !d)}
+        authEnabled={authEnabled}
+        onRequestLogout={() => setLogoutOpen(true)}
+      >
+        {fleetQ.isError && (
+          <div className="mb-4 rounded-xl border border-red-500/35 bg-red-500/10 px-4 py-3 text-xs text-red-700 dark:text-red-300">
+            Connection lost. Retrying automatically. ({(fleetQ.error as Error).message})
           </div>
         )}
 
-        {isAuthLoading ? (
+        {isAuthLoading || (fleetQ.isLoading && fleet.length === 0) ? (
           <DashboardSkeleton />
         ) : (
           <Suspense fallback={<DashboardSkeleton />}>
-            <div key={tab} className="tab-panel-enter">
-              {tab === "overview" && (
-                <div className="space-y-4">
-                  <NodesBar
-                    nodes={nodesQ.data ?? [{ id: "local", name: headerTitle, is_local: true, status: "online", last_seen: "" }]}
-                    selectedNode={selectedNode}
-                    onSelectNode={handleNodeChange}
+            <div key={tab} className="tab-panel-enter w-full">
+              {tab === "overview" &&
+                (activeNode ? (
+                  <OverviewView
+                    activeNode={activeNode}
+                    totalNodes={nodesList.length}
+                    onlineNodes={onlineCount}
+                    history={historyQ.data ?? []}
+                    range={range}
+                    onRangeChange={setRange}
+                    alerts={alertsQ.data}
+                    recentNotifs={notifQ.data?.items}
+                    notifSettings={notifSettingsQ.data}
+                    backups={backupsQ.data}
+                    issuedTokens={issuedTokens}
+                    authEnabled={authEnabled}
+                    dark={dark}
+                    onToggleDark={setDark}
+                    onAckAlert={(key, acknowledged) => ackAlertMutation.mutate({ key, acknowledged })}
+                    onNavigate={handleTabChange}
+                    onRefresh={refreshFleet}
+                    onNodesChanged={refreshFleet}
                     onTokenIssued={(id, tok) => setIssuedTokens((prev) => ({ ...prev, [id]: tok }))}
-                    onNodesChanged={() => {
-                      queryClient.invalidateQueries({ queryKey: ["nodes"] });
-                      queryClient.invalidateQueries({ queryKey: ["audit"] });
-                    }}
                   />
-                  {overviewQ.data ? (
-                    <OverviewTab
-                      overview={overviewQ.data}
-                      history={historyQ.data ?? []}
-                      range={range}
-                      authEnabled={authEnabled}
-                      isLocalNode={selectedNode === "local"}
-                      onRangeChange={setRange}
-                      onRefresh={() => queryClient.invalidateQueries({ queryKey: ["overview", selectedNode] })}
-                    />
-                  ) : overviewQ.isLoading ? (
-                    <DashboardSkeleton />
-                  ) : overviewQ.isError && selectedNode !== "local" ? (
-                    <div className="space-y-4 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5 text-xs">
-                      <div className="flex flex-wrap items-center justify-between gap-3">
-                        <div>
-                          <h2 className="text-sm font-semibold text-[var(--fg)]">
-                            Waiting for the first heartbeat from <span className="font-mono">{selectedNode}</span>
-                          </h2>
-                          <p className="mt-1 text-[var(--fg-muted)]">
-                            Install and start <code>lantern-agent</code> on your remote server using the setup command below.
-                          </p>
-                        </div>
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          disabled={rotatingPending}
-                          onClick={() => rotatePendingToken(selectedNode)}
-                        >
-                          <KeyRound aria-hidden="true" className="h-3.5 w-3.5" />
-                          {rotatingPending ? "Generating..." : issuedTokens[selectedNode] ? "Regenerate Token" : "Generate New Token"}
-                        </Button>
-                      </div>
+                ) : (
+                  <DashboardSkeleton />
+                ))}
 
-                      <div>
-                        <div className="mb-1 flex items-center justify-between">
-                          <span className="font-medium text-[var(--fg-muted)]">
-                            {issuedTokens[selectedNode]
-                              ? "Ready-to-run systemd setup command"
-                              : "Template command (click Generate New Token above if you lost the token)"}
-                          </span>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            onClick={() =>
-                              copySnippet(
-                                "Command",
-                                buildAgentSnippet(selectedNode, issuedTokens[selectedNode] || "<PASTE_TOKEN_HERE>")
-                              )
-                            }
-                          >
-                            <Copy aria-hidden="true" className="h-3.5 w-3.5" />
-                            Copy
-                          </Button>
-                        </div>
-                        <pre className="max-h-64 overflow-auto rounded-lg border border-[var(--border)] bg-[var(--surface-muted)] p-3 font-mono text-[11px] leading-relaxed text-[var(--fg)]">
-                          {buildAgentSnippet(selectedNode, issuedTokens[selectedNode] || "<PASTE_TOKEN_HERE>")}
-                        </pre>
-                      </div>
-                    </div>
-                  ) : null}
-                </div>
+              {tab === "servers" && (
+                <ServersView
+                  fleet={fleet}
+                  socThreshold={socThreshold}
+                  issuedTokens={issuedTokens}
+                  onSelectNode={handleNodeChange}
+                  onNavigate={handleTabChange}
+                  onTokenIssued={(id, tok) => setIssuedTokens((prev) => ({ ...prev, [id]: tok }))}
+                  onNodesChanged={refreshFleet}
+                />
               )}
-              {tab === "smart" && (
-                smartQ.data ? (
+
+              {tab === "vps" && (
+                <VpsMonitoringView
+                  fleet={fleet}
+                  selectedNode={resolvedNodeId}
+                  onSelectNode={handleNodeChange}
+                  onNavigate={handleTabChange}
+                  history={historyQ.data ?? []}
+                  range={range}
+                  onRangeChange={setRange}
+                  issuedTokens={issuedTokens}
+                  onTokenIssued={(id, tok) => setIssuedTokens((prev) => ({ ...prev, [id]: tok }))}
+                  onNodesChanged={refreshFleet}
+                />
+              )}
+
+              {tab === "stb" && (
+                <StbMonitoringView
+                  fleet={fleet}
+                  selectedNode={resolvedNodeId}
+                  onSelectNode={handleNodeChange}
+                  onNavigate={handleTabChange}
+                  history={historyQ.data ?? []}
+                  smart={smartQ.data}
+                  range={range}
+                  socThreshold={socThreshold}
+                  onRangeChange={setRange}
+                  issuedTokens={issuedTokens}
+                  onTokenIssued={(id, tok) => setIssuedTokens((prev) => ({ ...prev, [id]: tok }))}
+                  onNodesChanged={refreshFleet}
+                />
+              )}
+
+              {tab === "network" &&
+                (activeNode ? (
+                  <NetworkView
+                    activeNode={activeNode}
+                    history={historyQ.data ?? []}
+                    range={range}
+                    onRangeChange={setRange}
+                    backups={backupsQ.data}
+                    issuedTokens={issuedTokens}
+                    onTokenIssued={(id, tok) => setIssuedTokens((prev) => ({ ...prev, [id]: tok }))}
+                    onNodesChanged={refreshFleet}
+                  />
+                ) : (
+                  <DashboardSkeleton />
+                ))}
+
+              {tab === "storage" &&
+                (activeNode ? (
+                  <StorageView
+                    activeNode={activeNode}
+                    history={historyQ.data ?? []}
+                    range={range}
+                    onRangeChange={setRange}
+                    smart={smartQ.data}
+                    backups={backupsQ.data}
+                    onNavigate={(next) => handleTabChange(next)}
+                    issuedTokens={issuedTokens}
+                    onTokenIssued={(id, tok) => setIssuedTokens((prev) => ({ ...prev, [id]: tok }))}
+                    onNodesChanged={refreshFleet}
+                  />
+                ) : (
+                  <DashboardSkeleton />
+                ))}
+
+              {tab === "docker" &&
+                (activeNode ? (
+                  <DockerView
+                    activeNode={activeNode}
+                    authEnabled={authEnabled}
+                    onRefresh={refreshFleet}
+                    issuedTokens={issuedTokens}
+                    onTokenIssued={(id, tok) => setIssuedTokens((prev) => ({ ...prev, [id]: tok }))}
+                    onNodesChanged={refreshFleet}
+                  />
+                ) : (
+                  <DashboardSkeleton />
+                ))}
+
+              {tab === "services" &&
+                (activeNode ? (
+                  <ServicesView
+                    activeNode={activeNode}
+                    backups={backupsQ.data}
+                    authEnabled={authEnabled}
+                    onRefresh={refreshFleet}
+                    onOpenSettings={() => handleTabChange("settings")}
+                    issuedTokens={issuedTokens}
+                    onTokenIssued={(id, tok) => setIssuedTokens((prev) => ({ ...prev, [id]: tok }))}
+                    onNodesChanged={refreshFleet}
+                  />
+                ) : (
+                  <DashboardSkeleton />
+                ))}
+
+              {tab === "alerts" && (
+                <AlertsView
+                  activeNodeId={resolvedNodeId}
+                  activeNodeName={activeNode?.summary.name ?? resolvedNodeId}
+                  alerts={alertsQ.data}
+                  notifications={notifQ.data}
+                  notifLoading={notifQ.isLoading}
+                  notifFetching={notifQ.isFetching}
+                  onNotifPageChange={setNotifPage}
+                  audit={auditQ.data}
+                  telegramConfig={telegramConfigQ.data}
+                  onAckAlert={(key, acknowledged) => ackAlertMutation.mutate({ key, acknowledged })}
+                  onRefresh={() => {
+                    queryClient.invalidateQueries({ queryKey: ["alerts"] });
+                    queryClient.invalidateQueries({ queryKey: ["notifications"] });
+                    queryClient.invalidateQueries({ queryKey: ["audit"] });
+                  }}
+                  onNavigate={(next) => handleTabChange(next)}
+                />
+              )}
+
+              {tab === "smart" &&
+                (smartQ.data ? (
                   <SmartTab
                     smart={smartQ.data}
                     isFetching={smartQ.isFetching}
@@ -622,10 +695,10 @@ export default function App() {
                   />
                 ) : (
                   <DashboardSkeleton />
-                )
-              )}
-              {tab === "backups" && (
-                backupsQ.data ? (
+                ))}
+
+              {tab === "backups" &&
+                (backupsQ.data ? (
                   <BackupsTab
                     backups={backupsQ.data}
                     notifications={notifQ.data}
@@ -641,13 +714,14 @@ export default function App() {
                       queryClient.invalidateQueries({ queryKey: ["backups"] });
                       queryClient.invalidateQueries({ queryKey: ["notification-settings"] });
                       queryClient.invalidateQueries({ queryKey: ["notifications"] });
+                      queryClient.invalidateQueries({ queryKey: ["alerts"] });
                       queryClient.invalidateQueries({ queryKey: ["audit"] });
                     }}
                   />
                 ) : (
                   <DashboardSkeleton />
-                )
-              )}
+                ))}
+
               {tab === "audit" && (
                 <AuditTab
                   data={auditQ.data}
@@ -657,6 +731,7 @@ export default function App() {
                   onPageChange={setAuditPage}
                 />
               )}
+
               {tab === "settings" && (
                 <SettingsTab
                   authSettings={authSettingsQ.data}
@@ -676,11 +751,12 @@ export default function App() {
                     queryClient.invalidateQueries({ queryKey: ["notification-settings"] });
                     queryClient.invalidateQueries({ queryKey: ["telegram-config"] });
                     queryClient.invalidateQueries({ queryKey: ["notifications"] });
+                    queryClient.invalidateQueries({ queryKey: ["alerts"] });
                     queryClient.invalidateQueries({ queryKey: ["audit"] });
                   }}
                   onServicesChanged={() => {
                     queryClient.invalidateQueries({ queryKey: ["services-config"] });
-                    queryClient.invalidateQueries({ queryKey: ["overview"] });
+                    queryClient.invalidateQueries({ queryKey: ["fleet"] });
                     queryClient.invalidateQueries({ queryKey: ["audit"] });
                   }}
                   onResetNodeCache={() => {
@@ -689,8 +765,7 @@ export default function App() {
                     } catch {
                       // ignore
                     }
-                    setCachedNames({});
-                    queryClient.invalidateQueries({ queryKey: ["nodes"] });
+                    queryClient.invalidateQueries({ queryKey: ["fleet"] });
                     toast.success("Cached node names cleared.");
                   }}
                   onRequestLogout={() => setLogoutOpen(true)}
@@ -699,12 +774,14 @@ export default function App() {
             </div>
           </Suspense>
         )}
-      </main>
+      </AppShell>
 
       <Dialog open={logoutOpen} onOpenChange={setLogoutOpen}>
         <DialogContent title="Sign out of lantern?" className="max-w-sm">
           <div className="space-y-4 p-4 text-sm text-[var(--fg-muted)]">
-            <p>Your current session cookie will be cleared and you will need to enter your password or PIN again.</p>
+            <p>
+              Your current session cookie will be cleared and you will need to enter your password or PIN again.
+            </p>
             <div className="flex justify-end gap-2">
               <Button variant="secondary" size="sm" onClick={() => setLogoutOpen(false)}>
                 Cancel
@@ -716,6 +793,6 @@ export default function App() {
           </div>
         </DialogContent>
       </Dialog>
-    </div>
+    </>
   );
 }

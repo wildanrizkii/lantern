@@ -21,15 +21,15 @@ export function Switch({ checked, onCheckedChange, ariaLabel, disabled }: Switch
         "focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--surface)]",
         "disabled:cursor-not-allowed disabled:opacity-50",
         checked
-          ? "border-teal-700 bg-teal-700"
-          : "border-[var(--border)] bg-[var(--surface-muted)]"
+          ? "border-[var(--accent)] bg-[var(--accent)]"
+          : "border-[var(--border)] bg-[var(--surface-elevated)]"
       )}
     >
       <span
         aria-hidden="true"
         className={cn(
-          "pointer-events-none block h-4 w-4 rounded-full bg-white shadow-sm transition-transform",
-          checked ? "translate-x-5.5" : "translate-x-0.5"
+          "pointer-events-none block h-4 w-4 rounded-full shadow-sm transition-transform",
+          checked ? "translate-x-5.5 bg-[var(--accent-fg)]" : "translate-x-0.5 bg-[var(--fg-muted)]"
         )}
       />
     </button>

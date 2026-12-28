@@ -410,9 +410,9 @@ export function BackupsTab({
                   type="monotone"
                   dataKey="size_mb"
                   name="Size (MB)"
-                  stroke="#14b8a6"
+                  stroke="#60a5fa"
                   strokeWidth={2}
-                  dot={{ r: 3.5, fill: "#14b8a6" }}
+                  dot={{ r: 3.5, fill: "#60a5fa" }}
                   activeDot={{ r: 5 }}
                 />
               </LineChart>
@@ -452,7 +452,7 @@ export function BackupsTab({
             {search ? "No backup files match your search." : "No backup files in this tier yet."}
           </p>
         ) : (
-          <div className="overflow-x-auto">
+          <div tabIndex={0} role="region" aria-label="Backup archives table" className="overflow-x-auto">
             <table className="w-full min-w-[680px] border-collapse text-left text-xs">
               <thead>
                 <tr className="border-b border-[var(--border)] text-[var(--fg-muted)]">
@@ -683,13 +683,13 @@ function SummaryTile({
   icon?: React.ReactNode;
 }) {
   return (
-    <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3.5">
-      <div className="flex items-center justify-between gap-1 text-xs text-[var(--fg-muted)]">
+    <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 transition-colors hover:border-[var(--border-strong)]">
+      <div className="flex items-center justify-between gap-1 text-xs font-medium text-[var(--fg-muted)]">
         <span>{label}</span>
         {icon}
       </div>
-      <div className="mt-1 text-xl font-bold tabular-nums">{value}</div>
-      {note && <div className="mt-1 truncate text-xs text-[var(--fg-muted)] tabular-nums">{note}</div>}
+      <div className="mt-1.5 font-mono text-2xl font-semibold tracking-tight tabular-nums">{value}</div>
+      {note && <div className="mt-1.5 truncate text-xs text-[var(--fg-muted)] tabular-nums">{note}</div>}
     </div>
   );
 }

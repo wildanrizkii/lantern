@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -301,14 +302,24 @@ func readTopProcesses(limit int) []ProcessInfo {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "ps", "-eo", "pid=,user=,pcpu=,pmem=,rss=,comm=", "--sort=-pcpu").Output()
-	if err != nil {
+	cmd := exec.CommandContext(ctx, "ps", "-eo", "pid=,user=,pcpu=,pmem=,rss=,comm=", "--sort=-pcpu")
+	var buf bytes.Buffer
+	cmd.Stdout = &buf
+	if err := cmd.Start(); err != nil {
 		return []ProcessInfo{}
 	}
-	return parsePSOutput(string(out), limit)
+	selfPID := cmd.Process.Pid
+	if err := cmd.Wait(); err != nil {
+		return []ProcessInfo{}
+	}
+	return parsePSOutputExcluding(buf.String(), limit, selfPID)
 }
 
 func parsePSOutput(raw string, limit int) []ProcessInfo {
+	return parsePSOutputExcluding(raw, limit, 0)
+}
+
+func parsePSOutputExcluding(raw string, limit, excludePID int) []ProcessInfo {
 	if limit <= 0 {
 		limit = 15
 	}
@@ -319,7 +330,7 @@ func parsePSOutput(raw string, limit int) []ProcessInfo {
 			continue
 		}
 		pid, err := strconv.Atoi(fields[0])
-		if err != nil {
+		if err != nil || (excludePID > 0 && pid == excludePID) {
 			continue
 		}
 		cpuPct, _ := strconv.ParseFloat(fields[2], 64)

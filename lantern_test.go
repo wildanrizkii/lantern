@@ -212,6 +212,16 @@ func TestCollectorParsersAndBackupAge(t *testing.T) {
 		t.Fatalf("expected nginx first by mem, got %s", byMem[0].Command)
 	}
 
+	rawWithSelf := `
+113589 root    400.0  0.1   3686 ps
+  1448 root      5.5 10.1 198656 uptime-kuma
+   844 root      3.7  2.0  40857 cloudflared
+`
+	filtered := parsePSOutputExcluding(rawWithSelf, 2, 113589)
+	if len(filtered) != 2 || filtered[0].Command != "uptime-kuma" || filtered[1].Command != "cloudflared" {
+		t.Fatalf("expected collector ps PID to be excluded, got %+v", filtered)
+	}
+
 	units := sanitizeServiceUnits([]string{"docker.service", "bad;rm -rf /", "docker.service", "backup.timer"})
 	if len(units) != 2 || units[0] != "docker.service" || units[1] != "backup.timer" {
 		t.Fatalf("unexpected sanitized units: %v", units)

@@ -2,22 +2,21 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
+
+const AppVersion = "2.1.0"
 
 type SystemOverview struct {
 	DemoMode     bool            `json:"demo_mode"`
@@ -26,6 +25,7 @@ type SystemOverview struct {
 	OS           string          `json:"os"`
 	Kernel       string          `json:"kernel"`
 	Arch         string          `json:"arch"`
+	AgentVersion string          `json:"agent_version,omitempty"`
 	UptimeSec    uint64          `json:"uptime_sec"`
 	CPUPercent   float64         `json:"cpu_percent"`
 	CPUCores     int             `json:"cpu_cores"`
@@ -43,12 +43,22 @@ type SystemOverview struct {
 	DiskWriteBps float64         `json:"disk_write_bps"`
 	Containers   []ContainerInfo `json:"containers"`
 	Services     []ServiceStatus `json:"services"`
+	TopProcesses []ProcessInfo   `json:"top_processes,omitempty"`
 	NetworkInfo  NetworkInfo     `json:"network_info"`
 	LazyInitRun  bool            `json:"lazy_init_running"`
 	HDDMounted   bool            `json:"hdd_mounted"`
 	HDDMountMode string          `json:"hdd_mount_mode"`
 	USBDriver    string          `json:"usb_driver"`
 	USBWatchdog  USBWatchdog     `json:"usb_watchdog"`
+}
+
+type ProcessInfo struct {
+	PID     int     `json:"pid"`
+	User    string  `json:"user"`
+	CPUPct  float64 `json:"cpu_percent"`
+	MemPct  float64 `json:"mem_percent"`
+	MemRSSB uint64  `json:"mem_rss_b"`
+	Command string  `json:"command"`
 }
 
 type ServiceStatus struct {
@@ -103,16 +113,16 @@ type ContainerInfo struct {
 }
 
 type HistoryPoint struct {
-	Time           string  `json:"time"`
-	TS             int64   `json:"ts"`
-	CPUPercent     float64 `json:"cpu_percent"`
-	MemPercent     float64 `json:"mem_percent"`
-	SoCTempC       float64 `json:"soc_temp_c"`
-	HDDTempC       int     `json:"hdd_temp_c"`
-	NetRxKBps      float64 `json:"net_rx_kbps"`
-	NetTxKBps      float64 `json:"net_tx_kbps"`
-	DiskReadKBps   float64 `json:"disk_read_kbps"`
-	DiskWriteKBps  float64 `json:"disk_write_kbps"`
+	Time          string  `json:"time"`
+	TS            int64   `json:"ts"`
+	CPUPercent    float64 `json:"cpu_percent"`
+	MemPercent    float64 `json:"mem_percent"`
+	SoCTempC      float64 `json:"soc_temp_c"`
+	HDDTempC      int     `json:"hdd_temp_c"`
+	NetRxKBps     float64 `json:"net_rx_kbps"`
+	NetTxKBps     float64 `json:"net_tx_kbps"`
+	DiskReadKBps  float64 `json:"disk_read_kbps"`
+	DiskWriteKBps float64 `json:"disk_write_kbps"`
 }
 
 type SmartHistoryPoint struct {
@@ -199,6 +209,8 @@ type BackupReport struct {
 	TotalSizeB    int64              `json:"total_size_b"`
 	DailyCount    int                `json:"daily_count"`
 	WeeklyCount   int                `json:"weekly_count"`
+	LastBackupAge int                `json:"last_backup_age_hours"`
+	BackupStale   bool               `json:"backup_stale"`
 	Files         []BackupFile       `json:"files"`
 	Trend         []BackupTrendPoint `json:"trend"`
 	Logs          []string           `json:"logs"`
@@ -207,7 +219,7 @@ type BackupReport struct {
 
 type TelegramLogEntry struct {
 	Time    string `json:"time"`
-	Type    string `json:"type"`   // backup, alert, test
+	Type    string `json:"type"`   // backup, alert, test, digest, recovery
 	Status  string `json:"status"` // ok, fail, warn
 	Message string `json:"message"`
 }
@@ -218,21 +230,22 @@ type QuickLink struct {
 }
 
 type Config struct {
-	ListenAddr   string
-	DataDir      string
-	MountPoint   string
-	BackupRoot   string
-	BackupLog    string
-	TelegramLog  string
-	EnvFile      string
-	TimerPath    string
-	SmartDevice  string
-	TimerUnit    string
-	ServiceUnit  string
-	DBName       string
-	DailyKeep    int
-	WeeklyKeep   int
-	PanelToken   string
+	ListenAddr  string
+	DataDir     string
+	MountPoint  string
+	BackupRoot  string
+	BackupLog   string
+	TelegramLog string
+	EnvFile     string
+	TimerPath   string
+	SmartDevice string
+	TimerUnit   string
+	ServiceUnit string
+	DBName      string
+	DailyKeep   int
+	WeeklyKeep  int
+	PanelToken  string
+	Services    []string
 }
 
 type cpuSample struct {
@@ -278,17 +291,23 @@ type Collector struct {
 	dockerExpiry   time.Time
 	svcCache       []ServiceStatus
 	svcExpiry      time.Time
+	procCache      []ProcessInfo
+	procExpiry     time.Time
 	netInfoCache   NetworkInfo
 	netInfoExpiry  time.Time
 	vpsCache       VPSCheck
 	vpsExpiry      time.Time
+	serviceUnits   []string
 	demoOnCalendar string
 	demoDailyKeep  int
 	demoWeeklyKeep int
+	demoDeleted    map[string]bool
+	demoContainers map[string]string
 }
 
 var (
 	containerNameRe = regexp.MustCompile(`^[a-zA-Z0-9_.-]+$`)
+	serviceUnitRe   = regexp.MustCompile(`^[a-zA-Z0-9_.@-]+\.(service|timer)$`)
 	onCalendarRe    = regexp.MustCompile(`^([A-Za-z]{3}\s+)?[\d*,/-]+\s+[\d*,/-]+:[\d*,/-]+:[\d*,/-]+$`)
 )
 
@@ -298,9 +317,12 @@ func NewCollector(cfg Config) *Collector {
 		demoOnCalendar: "*-*-* 00,12,18:00:00",
 		demoDailyKeep:  cfg.DailyKeep,
 		demoWeeklyKeep: cfg.WeeklyKeep,
+		demoDeleted:    make(map[string]bool),
+		demoContainers: make(map[string]string),
 	}
 	c.loadHistory()
 	c.loadSmartHistory()
+	c.loadServiceUnits()
 	return c
 }
 
@@ -314,6 +336,10 @@ func (c *Collector) smartHistoryPath() string {
 
 func (c *Collector) linksPath() string {
 	return filepath.Join(c.cfg.DataDir, "links.json")
+}
+
+func (c *Collector) servicesPath() string {
+	return filepath.Join(c.cfg.DataDir, "services.json")
 }
 
 func (c *Collector) loadHistory() {
@@ -363,47 +389,6 @@ func (c *Collector) saveJSONFileLocked(path string, data any) {
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, b, 0o644); err == nil {
 		_ = os.Rename(tmp, path)
-	}
-}
-
-func (c *Collector) seedDemoHistory() {
-	now := time.Now()
-	c.history = make([]HistoryPoint, 0, 96)
-	for i := 95; i >= 0; i-- {
-		t := now.Add(-time.Duration(i*15) * time.Minute)
-		wave := float64((i * 7) % 11)
-		ioSpike := 0.0
-		if i%16 == 0 {
-			ioSpike = 1420.0
-		}
-		c.history = append(c.history, HistoryPoint{
-			Time:          t.Format("15:04"),
-			TS:            t.Unix(),
-			CPUPercent:    round1(8.0 + wave*1.3),
-			MemPercent:    round1(31.0 + wave*0.55),
-			SoCTempC:      round1(46.0 + wave*0.35),
-			HDDTempC:      28 + (i % 3),
-			NetRxKBps:     round1(12.0 + wave*3.5),
-			NetTxKBps:     round1(5.5 + wave*1.9),
-			DiskReadKBps:  round1(2.0 + wave*6.0),
-			DiskWriteKBps: round1(18.0 + wave*14.0 + ioSpike),
-		})
-	}
-}
-
-func (c *Collector) seedDemoSmartHistory() {
-	now := time.Now()
-	c.smartHistory = make([]SmartHistoryPoint, 0, 14)
-	for i := 13; i >= 0; i-- {
-		d := now.AddDate(0, 0, -i)
-		c.smartHistory = append(c.smartHistory, SmartHistoryPoint{
-			Date:           d.Format("02/01"),
-			TempC:          28 + (i % 3),
-			LoadCycleCount: 104740 + int64((13-i)*4),
-			StartStopCount: 33768 + int64((13-i)/2),
-			Reallocated:    0,
-			Pending:        0,
-		})
 	}
 }
 
@@ -516,7 +501,7 @@ func (c *Collector) GetHistory(rangeStr string) []HistoryPoint {
 
 func (c *Collector) GetOverview() SystemOverview {
 	if runtime.GOOS != "linux" {
-		return demoOverview()
+		return c.demoOverview()
 	}
 	host, _ := os.Hostname()
 	memT, memU, swapT, swapU := readMeminfo()
@@ -539,6 +524,7 @@ func (c *Collector) GetOverview() SystemOverview {
 		OS:           readOSPrettyName(),
 		Kernel:       readTrim("/proc/sys/kernel/osrelease"),
 		Arch:         runtime.GOARCH,
+		AgentVersion: AppVersion,
 		UptimeSec:    readUptime(),
 		CPUPercent:   round1(cpuPct),
 		CPUCores:     runtime.NumCPU(),
@@ -556,6 +542,7 @@ func (c *Collector) GetOverview() SystemOverview {
 		DiskWriteBps: dWrite,
 		Containers:   c.readDockerContainersCached(),
 		Services:     c.readCoreServices(),
+		TopProcesses: c.readTopProcessesCached(),
 		NetworkInfo:  c.readNetworkInfo(),
 		LazyInitRun:  isProcRunning("ext4lazyinit"),
 		HDDMounted:   hddMounted,
@@ -922,85 +909,6 @@ func readMountMode(mountPoint string) string {
 	return ""
 }
 
-func (c *Collector) readDockerContainersCached() []ContainerInfo {
-	c.mu.RLock()
-	if time.Now().Before(c.dockerExpiry) && c.dockerCache != nil {
-		out := make([]ContainerInfo, len(c.dockerCache))
-		copy(out, c.dockerCache)
-		c.mu.RUnlock()
-		return out
-	}
-	c.mu.RUnlock()
-
-	list := readDockerContainers()
-	if len(list) > 0 {
-		statsMap := readDockerStats()
-		for i := range list {
-			if st, ok := statsMap[list[i].Name]; ok {
-				list[i].CPUPerc = st[0]
-				list[i].MemUsage = st[1]
-			}
-		}
-	}
-	c.mu.Lock()
-	c.dockerCache = list
-	c.dockerExpiry = time.Now().Add(15 * time.Second)
-	c.mu.Unlock()
-	return list
-}
-
-func readDockerStats() map[string][2]string {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, "docker", "stats", "--no-stream", "--format", "{{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}").Output()
-	res := make(map[string][2]string)
-	if err != nil {
-		return res
-	}
-	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		parts := strings.Split(line, "\t")
-		if len(parts) >= 3 {
-			res[parts[0]] = [2]string{parts[1], parts[2]}
-		}
-	}
-	return res
-}
-
-func (c *Collector) readCoreServices() []ServiceStatus {
-	c.mu.RLock()
-	if time.Now().Before(c.svcExpiry) && c.svcCache != nil {
-		out := make([]ServiceStatus, len(c.svcCache))
-		copy(out, c.svcCache)
-		c.mu.RUnlock()
-		return out
-	}
-	c.mu.RUnlock()
-
-	units := []string{
-		"docker.service",
-		"ssh.service",
-		"b860h-panel.service",
-		"backup-vps-pg.timer",
-		"backup-vps-catchup.service",
-	}
-	list := make([]ServiceStatus, 0, len(units))
-	for _, u := range units {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		out, _ := exec.CommandContext(ctx, "systemctl", "is-active", u).Output()
-		cancel()
-		st := strings.TrimSpace(string(out))
-		if st == "" {
-			st = "unknown"
-		}
-		list = append(list, ServiceStatus{Name: u, State: st})
-	}
-	c.mu.Lock()
-	c.svcCache = list
-	c.svcExpiry = time.Now().Add(15 * time.Second)
-	c.mu.Unlock()
-	return list
-}
-
 func (c *Collector) readNetworkInfo() NetworkInfo {
 	c.mu.RLock()
 	if time.Now().Before(c.netInfoExpiry) {
@@ -1114,564 +1022,6 @@ func readVPSEndpoint(envPath string) (host, port string) {
 	return host, port
 }
 
-func readDockerContainers() []ContainerInfo {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, "docker", "ps", "-a", "--format", "{{.Names}}\t{{.Image}}\t{{.Status}}\t{{.State}}").Output()
-	if err != nil {
-		return []ContainerInfo{}
-	}
-	var list []ContainerInfo
-	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		if line == "" {
-			continue
-		}
-		parts := strings.Split(line, "\t")
-		if len(parts) >= 4 {
-			list = append(list, ContainerInfo{
-				Name:   parts[0],
-				Image:  parts[1],
-				Status: parts[2],
-				State:  parts[3],
-			})
-		}
-	}
-	return list
-}
-
-func (c *Collector) GetDockerLogs(name string, tail int) ([]string, error) {
-	if !containerNameRe.MatchString(name) {
-		return nil, fmt.Errorf("nama container tidak valid")
-	}
-	if tail <= 0 || tail > 300 {
-		tail = 80
-	}
-	if runtime.GOOS != "linux" {
-		return []string{
-			fmt.Sprintf("[DEMO] %s started cleanly", name),
-			fmt.Sprintf("[DEMO] listening and reporting metrics for b860h-server"),
-			fmt.Sprintf("[DEMO] heartbeat OK at %s", time.Now().Format("15:04:05")),
-		}, nil
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, "docker", "logs", "--tail", strconv.Itoa(tail), name).CombinedOutput()
-	if err != nil {
-		return nil, fmt.Errorf("%s: %s", err.Error(), strings.TrimSpace(string(out)))
-	}
-	lines := strings.Split(strings.TrimRight(string(out), "\n"), "\n")
-	return lines, nil
-}
-
-func (c *Collector) RestartDocker(name string) error {
-	if !containerNameRe.MatchString(name) {
-		return fmt.Errorf("nama container tidak valid")
-	}
-	if runtime.GOOS != "linux" {
-		return nil
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	return exec.CommandContext(ctx, "docker", "restart", name).Run()
-}
-
-func (c *Collector) GetSmart(force bool) SmartReport {
-	c.mu.RLock()
-	histCopy := make([]SmartHistoryPoint, len(c.smartHistory))
-	copy(histCopy, c.smartHistory)
-	c.mu.RUnlock()
-
-	if runtime.GOOS != "linux" {
-		rep := demoSmart()
-		rep.History = histCopy
-		return rep
-	}
-
-	c.mu.RLock()
-	if !force && time.Now().Before(c.smartExpiry) && c.smartCache.Device != "" {
-		res := c.smartCache
-		res.History = histCopy
-		c.mu.RUnlock()
-		return res
-	}
-	c.mu.RUnlock()
-
-	rep := SmartReport{
-		CheckedAt: time.Now(),
-		Device:    c.cfg.SmartDevice,
-		History:   histCopy,
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, "smartctl", "-a", "-j", "-d", "sat", c.cfg.SmartDevice).Output()
-	if len(out) == 0 {
-		if err != nil {
-			rep.Error = err.Error()
-		}
-		return rep
-	}
-
-	var parsed struct {
-		ModelName    string `json:"model_name"`
-		SerialNumber string `json:"serial_number"`
-		RotationRate int    `json:"rotation_rate"`
-		UserCapacity struct {
-			Bytes uint64 `json:"bytes"`
-		} `json:"user_capacity"`
-		SmartStatus struct {
-			Passed bool `json:"passed"`
-		} `json:"smart_status"`
-		Temperature struct {
-			Current int `json:"current"`
-		} `json:"temperature"`
-		PowerOnTime struct {
-			Hours int64 `json:"hours"`
-		} `json:"power_on_time"`
-		PowerCycleCount  int64 `json:"power_cycle_count"`
-		AtaSmartErrorLog struct {
-			Summary struct {
-				Count int `json:"count"`
-			} `json:"summary"`
-		} `json:"ata_smart_error_log"`
-		AtaSmartAttributes struct {
-			Table []struct {
-				ID     int    `json:"id"`
-				Name   string `json:"name"`
-				Value  int    `json:"value"`
-				Worst  int    `json:"worst"`
-				Thresh int    `json:"thresh"`
-				Raw    struct {
-					Value  int64  `json:"value"`
-					String string `json:"string"`
-				} `json:"raw"`
-			} `json:"table"`
-		} `json:"ata_smart_attributes"`
-		AtaSmartData struct {
-			SelfTest struct {
-				Status struct {
-					Value            int    `json:"value"`
-					String           string `json:"string"`
-					RemainingPercent int    `json:"remaining_percent"`
-				} `json:"status"`
-			} `json:"self_test"`
-		} `json:"ata_smart_data"`
-		AtaSmartSelfTestLog struct {
-			Standard struct {
-				Table []struct {
-					Type struct {
-						String string `json:"string"`
-					} `json:"type"`
-					Status struct {
-						String           string `json:"string"`
-						RemainingPercent int    `json:"remaining_percent"`
-					} `json:"status"`
-					LifetimeHours int `json:"lifetime_hours"`
-				} `json:"table"`
-			} `json:"standard"`
-		} `json:"ata_smart_self_test_log"`
-	}
-
-	if jsonErr := json.Unmarshal(out, &parsed); jsonErr != nil {
-		rep.Error = jsonErr.Error()
-		return rep
-	}
-
-	rep.Model = parsed.ModelName
-	rep.Serial = parsed.SerialNumber
-	rep.CapacityB = parsed.UserCapacity.Bytes
-	rep.RPM = parsed.RotationRate
-	rep.Passed = parsed.SmartStatus.Passed
-	rep.TempC = parsed.Temperature.Current
-	rep.PowerOnHrs = parsed.PowerOnTime.Hours
-	rep.PowerCycles = parsed.PowerCycleCount
-	rep.ErrorCount = parsed.AtaSmartErrorLog.Summary.Count
-
-	for _, a := range parsed.AtaSmartAttributes.Table {
-		sev, note := classifySmartAttr(a.Name, a.Raw.Value)
-		rep.Attributes = append(rep.Attributes, SmartAttribute{
-			ID:        a.ID,
-			Name:      a.Name,
-			Value:     a.Value,
-			Worst:     a.Worst,
-			Threshold: a.Thresh,
-			RawValue:  a.Raw.Value,
-			RawString: a.Raw.String,
-			Severity:  sev,
-			Note:      note,
-		})
-	}
-	for i, t := range parsed.AtaSmartSelfTestLog.Standard.Table {
-		rep.SelfTests = append(rep.SelfTests, SelfTestEntry{
-			Num:         i + 1,
-			Description: t.Type.String,
-			Status:      t.Status.String,
-			Remaining:   t.Status.RemainingPercent,
-			LifetimeHrs: t.LifetimeHours,
-		})
-	}
-
-	stStatus := parsed.AtaSmartData.SelfTest.Status
-	if stStatus.Value >= 240 && stStatus.Value <= 255 || strings.Contains(strings.ToLower(stStatus.String), "in progress") {
-		rep.ActiveTest = &SmartActiveTest{
-			Running:   true,
-			Status:    stStatus.String,
-			Remaining: stStatus.RemainingPercent,
-		}
-	}
-
-	c.mu.Lock()
-	c.smartCache = rep
-	c.smartExpiry = time.Now().Add(60 * time.Second)
-	c.mu.Unlock()
-	return rep
-}
-
-func (c *Collector) StartSmartTest(kind string) error {
-	if kind != "short" && kind != "long" {
-		return fmt.Errorf("invalid self-test type (use 'short' or 'long')")
-	}
-	if runtime.GOOS != "linux" {
-		return nil
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, "smartctl", "-t", kind, "-d", "sat", c.cfg.SmartDevice).CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("%s", strings.TrimSpace(string(out)))
-	}
-	c.mu.Lock()
-	c.smartExpiry = time.Time{}
-	c.mu.Unlock()
-	return nil
-}
-
-func (c *Collector) AbortSmartTest() error {
-	if runtime.GOOS != "linux" {
-		return nil
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, "smartctl", "-X", "-d", "sat", c.cfg.SmartDevice).CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("%s", strings.TrimSpace(string(out)))
-	}
-	c.mu.Lock()
-	c.smartExpiry = time.Time{}
-	c.mu.Unlock()
-	return nil
-}
-
-func classifySmartAttr(name string, raw int64) (string, string) {
-	switch name {
-	case "Reallocated_Sector_Ct", "Current_Pending_Sector", "Offline_Uncorrectable", "Reallocated_Event_Count", "Spin_Retry_Count":
-		if raw > 0 {
-			return "warn", "Perlu perhatian: indikator sektor bermasalah bertambah"
-		}
-		return "ok", "Sehat (0 error)"
-	case "Load_Cycle_Count":
-		if raw > 50000 {
-			return "watch", "Parkir head tinggi (khas WD Blue Mobile), pantau trennya"
-		}
-		return "ok", ""
-	case "Start_Stop_Count":
-		if raw > 20000 {
-			return "watch", "Riwayat siklus spindel cukup tinggi"
-		}
-		return "ok", ""
-	case "Temperature_Celsius":
-		if raw >= 48 {
-			return "warn", "Suhu HDD cukup tinggi"
-		}
-		if raw >= 42 {
-			return "watch", "Hangat, pastikan ventilasi cukup"
-		}
-		return "ok", "Suhu aman"
-	default:
-		return "ok", ""
-	}
-}
-
-func (c *Collector) GetBackups() BackupReport {
-	if runtime.GOOS != "linux" {
-		return c.demoBackups()
-	}
-	mounted := isMountpoint(c.cfg.MountPoint)
-	onCal := readOnCalendar(c.cfg.TimerPath)
-	dailyKeep, weeklyKeep := readRetention(c.cfg.EnvFile, c.cfg.DailyKeep, c.cfg.WeeklyKeep)
-	rep := BackupReport{
-		CheckedAt:     time.Now(),
-		DBName:        c.cfg.DBName,
-		HDDMounted:    mounted,
-		OnCalendar:    onCal,
-		ScheduleLabel: formatScheduleLabel(onCal),
-		DailyKeepDays: dailyKeep,
-		WeeklyKeepDay: weeklyKeep,
-		Files:         []BackupFile{},
-		Trend:         []BackupTrendPoint{},
-		Logs:          []string{},
-	}
-
-	if mounted {
-		for _, tier := range []string{"daily", "weekly"} {
-			dir := filepath.Join(c.cfg.BackupRoot, tier)
-			entries, err := os.ReadDir(dir)
-			if err != nil {
-				continue
-			}
-			for _, e := range entries {
-				if e.IsDir() || !strings.HasSuffix(e.Name(), ".sql.zst") {
-					continue
-				}
-				info, err := e.Info()
-				if err != nil {
-					continue
-				}
-				rep.Files = append(rep.Files, BackupFile{
-					Name:    e.Name(),
-					Tier:    tier,
-					SizeB:   info.Size(),
-					ModTime: info.ModTime(),
-				})
-				rep.TotalSizeB += info.Size()
-				if tier == "daily" {
-					rep.DailyCount++
-				} else {
-					rep.WeeklyCount++
-				}
-			}
-		}
-		sort.Slice(rep.Files, func(i, j int) bool {
-			return rep.Files[i].ModTime.After(rep.Files[j].ModTime)
-		})
-		for i := len(rep.Files) - 1; i >= 0; i-- {
-			f := rep.Files[i]
-			rep.Trend = append(rep.Trend, BackupTrendPoint{
-				Time:   f.ModTime.Format("02/01 15:04"),
-				Name:   f.Name,
-				SizeMB: round1(float64(f.SizeB) / (1024 * 1024)),
-				Tier:   f.Tier,
-			})
-		}
-		rep.Logs = readLastLines(c.cfg.BackupLog, 40)
-	}
-
-	active, nextRun, lastRun := readTimerStatus(c.cfg.TimerUnit)
-	rep.TimerActive = active
-	rep.NextRun = nextRun
-	rep.LastRun = lastRun
-	rep.VPSCheck = c.readVPSCheck()
-	return rep
-}
-
-func (c *Collector) UpdateBackupConfig(onCalendar string, dailyKeep, weeklyKeep int) error {
-	onCalendar = strings.TrimSpace(onCalendar)
-	if !onCalendarRe.MatchString(onCalendar) {
-		return fmt.Errorf("format OnCalendar tidak valid (contoh: *-*-* 00,12,18:00:00)")
-	}
-	if dailyKeep < 1 || dailyKeep > 365 || weeklyKeep < 1 || weeklyKeep > 365 {
-		return fmt.Errorf("retensi harus antara 1 sampai 365 hari")
-	}
-
-	if runtime.GOOS != "linux" {
-		c.mu.Lock()
-		c.demoOnCalendar = onCalendar
-		c.demoDailyKeep = dailyKeep
-		c.demoWeeklyKeep = weeklyKeep
-		c.mu.Unlock()
-		return nil
-	}
-
-	if err := updateKeyValueFile(c.cfg.TimerPath, map[string]string{
-		"OnCalendar": onCalendar,
-	}); err != nil {
-		return err
-	}
-	if err := updateKeyValueFile(c.cfg.EnvFile, map[string]string{
-		"DAILY_KEEP_DAYS":  strconv.Itoa(dailyKeep),
-		"WEEKLY_KEEP_DAYS": strconv.Itoa(weeklyKeep),
-	}); err != nil {
-		return err
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if out, err := exec.CommandContext(ctx, "systemctl", "daemon-reload").CombinedOutput(); err != nil {
-		return fmt.Errorf("daemon-reload gagal: %s", strings.TrimSpace(string(out)))
-	}
-	if out, err := exec.CommandContext(ctx, "systemctl", "restart", c.cfg.TimerUnit).CombinedOutput(); err != nil {
-		return fmt.Errorf("restart timer gagal: %s", strings.TrimSpace(string(out)))
-	}
-	return nil
-}
-
-func updateKeyValueFile(path string, updates map[string]string) error {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
-	lines := strings.Split(string(b), "\n")
-	seen := make(map[string]bool)
-	for i, line := range lines {
-		for k, v := range updates {
-			if strings.HasPrefix(line, k+"=") {
-				lines[i] = k + "=" + v
-				seen[k] = true
-			}
-		}
-	}
-	for k, v := range updates {
-		if !seen[k] {
-			lines = append(lines, k+"="+v)
-		}
-	}
-	return os.WriteFile(path, []byte(strings.Join(lines, "\n")), 0o600)
-}
-
-func readOnCalendar(path string) string {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return "*-*-* 00,12,18:00:00"
-	}
-	for _, line := range strings.Split(string(b), "\n") {
-		if strings.HasPrefix(line, "OnCalendar=") {
-			return strings.TrimSpace(strings.TrimPrefix(line, "OnCalendar="))
-		}
-	}
-	return "*-*-* 00,12,18:00:00"
-}
-
-func readRetention(envPath string, defDaily, defWeekly int) (int, int) {
-	daily, weekly := defDaily, defWeekly
-	b, err := os.ReadFile(envPath)
-	if err != nil {
-		return daily, weekly
-	}
-	for _, line := range strings.Split(string(b), "\n") {
-		if strings.HasPrefix(line, "DAILY_KEEP_DAYS=") {
-			if n, err := strconv.Atoi(strings.Trim(strings.TrimPrefix(line, "DAILY_KEEP_DAYS="), `" `)); err == nil {
-				daily = n
-			}
-		}
-		if strings.HasPrefix(line, "WEEKLY_KEEP_DAYS=") {
-			if n, err := strconv.Atoi(strings.Trim(strings.TrimPrefix(line, "WEEKLY_KEEP_DAYS="), `" `)); err == nil {
-				weekly = n
-			}
-		}
-	}
-	return daily, weekly
-}
-
-func formatScheduleLabel(onCal string) string {
-	switch onCal {
-	case "*-*-* 00,12,18:00:00":
-		return "00:00, 12:00, 18:00 WIB"
-	case "*-*-* 02,14:00:00":
-		return "02:00 & 14:00 WIB"
-	case "*-*-* 02:00:00":
-		return "Harian 02:00 WIB"
-	case "*-*-* 00/6:00:00":
-		return "Setiap 6 jam"
-	default:
-		return onCal
-	}
-}
-
-func (c *Collector) VerifyBackup(tier, name string) (bool, string) {
-	if tier != "daily" && tier != "weekly" {
-		return false, "tier tidak valid"
-	}
-	base := filepath.Base(name)
-	if !strings.HasSuffix(base, ".sql.zst") || strings.Contains(base, "..") {
-		return false, "nama file tidak valid"
-	}
-	if runtime.GOOS != "linux" {
-		return true, "[DEMO] zstd integrity check OK — arsip valid"
-	}
-	full := filepath.Join(c.cfg.BackupRoot, tier, base)
-	if _, err := os.Stat(full); err != nil {
-		return false, "file tidak ditemukan"
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, "zstd", "-t", full).CombinedOutput()
-	if err != nil {
-		return false, fmt.Sprintf("GAGAL: %s", strings.TrimSpace(string(out)))
-	}
-	return true, fmt.Sprintf("VALID: %s lolos uji integritas zstd", base)
-}
-
-type PaginatedTelegramLogs struct {
-	Items      []TelegramLogEntry `json:"items"`
-	Total      int                `json:"total"`
-	Page       int                `json:"page"`
-	Limit      int                `json:"limit"`
-	TotalPages int                `json:"total_pages"`
-}
-
-func (c *Collector) GetTelegramLogsPage(page, limit int) PaginatedTelegramLogs {
-	if limit < 1 {
-		limit = 10
-	}
-	if limit > 100 {
-		limit = 100
-	}
-	all := c.GetTelegramLogs()
-	total := len(all)
-	totalPages := (total + limit - 1) / limit
-	if totalPages < 1 {
-		totalPages = 1
-	}
-	if page < 1 {
-		page = 1
-	}
-	if page > totalPages {
-		page = totalPages
-	}
-	start := (page - 1) * limit
-	if start > total {
-		start = total
-	}
-	end := start + limit
-	if end > total {
-		end = total
-	}
-	items := make([]TelegramLogEntry, 0, end-start)
-	items = append(items, all[start:end]...)
-	return PaginatedTelegramLogs{
-		Items:      items,
-		Total:      total,
-		Page:       page,
-		Limit:      limit,
-		TotalPages: totalPages,
-	}
-}
-
-func (c *Collector) GetTelegramLogs() []TelegramLogEntry {
-	if runtime.GOOS != "linux" {
-		return demoTelegramLogs()
-	}
-	lines := readLastLines(c.cfg.TelegramLog, 500)
-	var out []TelegramLogEntry
-	for i := len(lines) - 1; i >= 0; i-- {
-		line := strings.TrimSpace(lines[i])
-		if line == "" {
-			continue
-		}
-		var e TelegramLogEntry
-		if err := json.Unmarshal([]byte(line), &e); err == nil && e.Message != "" {
-			out = append(out, e)
-		} else {
-			out = append(out, TelegramLogEntry{
-				Time:    "-",
-				Type:    "backup",
-				Status:  "ok",
-				Message: line,
-			})
-		}
-	}
-	return out
-}
-
 func (c *Collector) GetQuickLinks() []QuickLink {
 	b, err := os.ReadFile(c.linksPath())
 	if err == nil {
@@ -1693,69 +1043,6 @@ func (c *Collector) SaveQuickLinks(links []QuickLink) error {
 	return nil
 }
 
-func readTimerStatus(unit string) (active bool, nextRun, lastRun string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, "systemctl", "show", unit,
-		"--property=ActiveState,NextElapseUSecRealtime,LastTriggerUSec").Output()
-	if err != nil {
-		return false, "-", "-"
-	}
-	for _, line := range strings.Split(string(out), "\n") {
-		kv := strings.SplitN(strings.TrimSpace(line), "=", 2)
-		if len(kv) != 2 {
-			continue
-		}
-		switch kv[0] {
-		case "ActiveState":
-			active = kv[1] == "active"
-		case "NextElapseUSecRealtime":
-			if kv[1] != "" {
-				nextRun = kv[1]
-			}
-		case "LastTriggerUSec":
-			if kv[1] != "" {
-				lastRun = kv[1]
-			}
-		}
-	}
-	if nextRun == "" {
-		nextRun = "-"
-	}
-	if lastRun == "" {
-		lastRun = "-"
-	}
-	return
-}
-
-func readLastLines(path string, n int) []string {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return []string{}
-	}
-	var lines []string
-	sc := bufio.NewScanner(bytes.NewReader(b))
-	for sc.Scan() {
-		lines = append(lines, sc.Text())
-	}
-	if len(lines) > n {
-		lines = lines[len(lines)-n:]
-	}
-	return lines
-}
-
-func (c *Collector) TriggerBackup() error {
-	if runtime.GOOS != "linux" {
-		return nil
-	}
-	if !isMountpoint(c.cfg.MountPoint) {
-		return fmt.Errorf("%s tidak ter-mount", c.cfg.MountPoint)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	return exec.CommandContext(ctx, "systemctl", "start", "--no-block", c.cfg.ServiceUnit).Run()
-}
-
 func readTrim(path string) string {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -1766,163 +1053,4 @@ func readTrim(path string) string {
 
 func round1(v float64) float64 {
 	return float64(int(v*10+0.5)) / 10
-}
-
-func demoOverview() SystemOverview {
-	return SystemOverview{
-		DemoMode:     true,
-		Timestamp:    time.Now(),
-		Hostname:     "b860h-server",
-		OS:           "Armbian Debian Trixie",
-		Kernel:       "6.12.120-ophub",
-		Arch:         "arm64",
-		UptimeSec:    19440,
-		CPUPercent:   14.2,
-		CPUCores:     4,
-		CPUFreqMHz:   1200,
-		LoadAvg:      [3]float64{0.34, 0.28, 0.21},
-		SoCTempC:     48.5,
-		MemTotalB:    2048 * 1024 * 1024,
-		MemUsedB:     680 * 1024 * 1024,
-		SwapTotalB:   1945 * 1024 * 1024,
-		SwapUsedB:    42 * 1024 * 1024,
-		HDDMounted:   true,
-		HDDMountMode: "rw",
-		LazyInitRun:  false,
-		USBDriver:    "usb-storage",
-		NetRxBps:     28400,
-		NetTxBps:     11200,
-		DiskReadBps:  4200,
-		DiskWriteBps: 18500,
-		NetworkInfo: NetworkInfo{
-			IPs: []NetworkIP{
-				{Iface: "eth0", IP: "192.168.1.50", Kind: "lan"},
-				{Iface: "tailscale0", IP: "100.95.63.76", Kind: "tailscale"},
-			},
-			InternetOK: true,
-			PingMs:     18.4,
-		},
-		Services: []ServiceStatus{
-			{Name: "docker.service", State: "active"},
-			{Name: "ssh.service", State: "active"},
-			{Name: "b860h-panel.service", State: "active"},
-			{Name: "backup-vps-pg.timer", State: "active"},
-			{Name: "backup-vps-catchup.service", State: "inactive"},
-		},
-		USBWatchdog: USBWatchdog{
-			CheckedAt:  time.Now(),
-			ResetCount: 0,
-			ErrorCount: 0,
-			LastEvents: []string{},
-		},
-		Disks: []DiskInfo{
-			{Label: "eMMC Root", MountPoint: "/", Device: "/dev/mmcblk2p2", TotalB: 6442450944, UsedB: 3650722201, FreeB: 2791728743, Percent: 56.7},
-			{Label: "HDD Storage", MountPoint: "/mnt/storage", Device: "/dev/sda1", TotalB: 491773788160, UsedB: 31457280, FreeB: 486405046272, Percent: 0.1},
-		},
-		Containers: []ContainerInfo{
-			{Name: "beszel", Image: "henrygd/beszel:latest", Status: "Up 53 minutes", State: "running", CPUPerc: "0.4%", MemUsage: "28.4MiB / 1.9GiB"},
-			{Name: "beszel-agent", Image: "henrygd/beszel-agent:latest", Status: "Up 53 minutes", State: "running", CPUPerc: "0.2%", MemUsage: "14.1MiB / 1.9GiB"},
-			{Name: "uptime-kuma", Image: "louislam/uptime-kuma:2-slim", Status: "Up 53 minutes (healthy)", State: "running", CPUPerc: "1.3%", MemUsage: "142MiB / 1.9GiB"},
-		},
-	}
-}
-
-func demoSmart() SmartReport {
-	return SmartReport{
-		DemoMode:    true,
-		CheckedAt:   time.Now(),
-		Device:      "/dev/sda",
-		Model:       "WDC WD5000LPVX-22V0TT0",
-		Serial:      "WD-WX11A650L8AT",
-		CapacityB:   500107862016,
-		RPM:         5400,
-		Passed:      true,
-		TempC:       29,
-		PowerOnHrs:  1906,
-		PowerCycles: 1833,
-		ErrorCount:  0,
-		Attributes: []SmartAttribute{
-			{ID: 4, Name: "Start_Stop_Count", Value: 67, Worst: 67, Threshold: 0, RawValue: 33774, RawString: "33774", Severity: "watch", Note: "Riwayat siklus spindel cukup tinggi"},
-			{ID: 5, Name: "Reallocated_Sector_Ct", Value: 200, Worst: 200, Threshold: 140, RawValue: 0, RawString: "0", Severity: "ok", Note: "Sehat (0 error)"},
-			{ID: 10, Name: "Spin_Retry_Count", Value: 100, Worst: 100, Threshold: 0, RawValue: 0, RawString: "0", Severity: "ok", Note: "Sehat (0 error)"},
-			{ID: 193, Name: "Load_Cycle_Count", Value: 166, Worst: 166, Threshold: 0, RawValue: 104784, RawString: "104784", Severity: "watch", Note: "Parkir head tinggi (khas WD Blue Mobile), pantau trennya"},
-			{ID: 194, Name: "Temperature_Celsius", Value: 114, Worst: 97, Threshold: 0, RawValue: 29, RawString: "29", Severity: "ok", Note: "Suhu aman"},
-			{ID: 196, Name: "Reallocated_Event_Count", Value: 200, Worst: 200, Threshold: 0, RawValue: 0, RawString: "0", Severity: "ok", Note: "Sehat (0 error)"},
-			{ID: 197, Name: "Current_Pending_Sector", Value: 200, Worst: 200, Threshold: 0, RawValue: 0, RawString: "0", Severity: "ok", Note: "Sehat (0 error)"},
-			{ID: 198, Name: "Offline_Uncorrectable", Value: 100, Worst: 253, Threshold: 0, RawValue: 0, RawString: "0", Severity: "ok", Note: "Sehat (0 error)"},
-		},
-		SelfTests: []SelfTestEntry{
-			{Num: 1, Description: "Extended offline", Status: "Interrupted (host reset)", Remaining: 90, LifetimeHrs: 1906},
-			{Num: 2, Description: "Extended offline", Status: "Interrupted (host reset)", Remaining: 90, LifetimeHrs: 1905},
-			{Num: 3, Description: "Short offline", Status: "Completed without error", Remaining: 0, LifetimeHrs: 1903},
-		},
-	}
-}
-
-func (c *Collector) demoBackups() BackupReport {
-	now := time.Now()
-	c.mu.RLock()
-	onCal := c.demoOnCalendar
-	dk := c.demoDailyKeep
-	wk := c.demoWeeklyKeep
-	c.mu.RUnlock()
-
-	files := []BackupFile{
-		{Name: "adora_dev_2026-12-26_201841.sql.zst", Tier: "daily", SizeB: 3145728, ModTime: now.Add(-12 * time.Minute)},
-		{Name: "adora_dev_2026-12-26_120014.sql.zst", Tier: "daily", SizeB: 3040870, ModTime: now.Add(-8 * time.Hour)},
-		{Name: "adora_dev_2026-12-26_000105.sql.zst", Tier: "daily", SizeB: 2988441, ModTime: now.Add(-20 * time.Hour)},
-		{Name: "adora_dev_2026-12-25_180022.sql.zst", Tier: "daily", SizeB: 2936012, ModTime: now.Add(-26 * time.Hour)},
-		{Name: "adora_dev_2026-12-20_000048.sql.zst", Tier: "weekly", SizeB: 2726297, ModTime: now.Add(-6 * 24 * time.Hour)},
-	}
-	var trend []BackupTrendPoint
-	var total int64
-	var dCnt, wCnt int
-	for i := len(files) - 1; i >= 0; i-- {
-		f := files[i]
-		total += f.SizeB
-		if f.Tier == "daily" {
-			dCnt++
-		} else {
-			wCnt++
-		}
-		trend = append(trend, BackupTrendPoint{
-			Time:   f.ModTime.Format("02/01 15:04"),
-			Name:   f.Name,
-			SizeMB: round1(float64(f.SizeB) / (1024 * 1024)),
-			Tier:   f.Tier,
-		})
-	}
-	return BackupReport{
-		DemoMode:      true,
-		CheckedAt:     now,
-		DBName:        "adora_dev",
-		HDDMounted:    true,
-		TimerActive:   true,
-		OnCalendar:    onCal,
-		ScheduleLabel: formatScheduleLabel(onCal),
-		NextRun:       "Sun 2026-12-27 00:01:12 WIB",
-		LastRun:       "Sat 2026-12-26 20:18:41 WIB",
-		DailyKeepDays: dk,
-		WeeklyKeepDay: wk,
-		TotalSizeB:    total,
-		DailyCount:    dCnt,
-		WeeklyCount:   wCnt,
-		Files:         files,
-		Trend:         trend,
-		VPSCheck:      VPSCheck{Reachable: true, LatencyMs: 42, Host: "vps:3030", CheckedAt: now},
-		Logs: []string{
-			"[2026-12-25 18:00:24] OK adora_dev size=2,8M dur=2s free=453G",
-			"[2026-12-26 00:01:07] OK adora_dev size=2,9M dur=2s free=453G",
-			"[2026-12-26 12:00:16] OK adora_dev size=2,9M dur=2s free=453G",
-			"[2026-12-26 20:18:43] OK adora_dev size=3,0M dur=2s free=453G",
-		},
-	}
-}
-
-func demoTelegramLogs() []TelegramLogEntry {
-	return []TelegramLogEntry{
-		{Time: "2026-12-26 20:18:43", Type: "backup", Status: "ok", Message: "Backup VPS SUKSES · adora_dev (3,0M, 2s, sisa HDD 453G)"},
-		{Time: "2026-12-26 12:00:16", Type: "backup", Status: "ok", Message: "Backup VPS SUKSES · adora_dev (2,9M, 2s, sisa HDD 453G)"},
-		{Time: "2026-12-26 00:01:07", Type: "backup", Status: "ok", Message: "Backup VPS SUKSES · adora_dev (2,9M, 2s, sisa HDD 453G)"},
-	}
 }

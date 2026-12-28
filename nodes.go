@@ -27,20 +27,25 @@ type NodeRecord struct {
 }
 
 type NodeSummary struct {
-	ID       string    `json:"id"`
-	Name     string    `json:"name"`
-	IsLocal  bool      `json:"is_local"`
-	Status   string    `json:"status"` // online, stale, offline
-	LastSeen time.Time `json:"last_seen"`
-	OS       string    `json:"os,omitempty"`
-	Arch     string    `json:"arch,omitempty"`
-	CPUPct   float64   `json:"cpu_percent,omitempty"`
-	MemPct   float64   `json:"mem_percent,omitempty"`
+	ID           string    `json:"id"`
+	Name         string    `json:"name"`
+	IsLocal      bool      `json:"is_local"`
+	Status       string    `json:"status"` // online, stale, offline
+	LastSeen     time.Time `json:"last_seen"`
+	OS           string    `json:"os,omitempty"`
+	Arch         string    `json:"arch,omitempty"`
+	AgentVersion string    `json:"agent_version,omitempty"`
+	UptimeSec    uint64    `json:"uptime_sec,omitempty"`
+	CPUPct       float64   `json:"cpu_percent,omitempty"`
+	MemPct       float64   `json:"mem_percent,omitempty"`
+	DiskPct      float64   `json:"disk_percent,omitempty"`
+	TempC        float64   `json:"temp_c,omitempty"`
 }
 
 type AgentReportPayload struct {
-	NodeID   string         `json:"node_id"`
-	Overview SystemOverview `json:"overview"`
+	NodeID       string         `json:"node_id"`
+	AgentVersion string         `json:"agent_version,omitempty"`
+	Overview     SystemOverview `json:"overview"`
 }
 
 type NodeStore struct {
@@ -152,6 +157,16 @@ func hashNodeToken(salt []byte, token string) []byte {
 	h.Write(salt)
 	h.Write([]byte(token))
 	return h.Sum(nil)
+}
+
+func highestDiskPct(disks []DiskInfo) float64 {
+	var maxPct float64
+	for _, d := range disks {
+		if d.Percent > maxPct {
+			maxPct = d.Percent
+		}
+	}
+	return round1(maxPct)
 }
 
 func (s *NodeStore) CreateNode(id, name string) (NodeRecord, string, error) {
@@ -350,15 +365,19 @@ func (s *NodeStore) ListNodes(localOV SystemOverview) []NodeSummary {
 	}
 	out := []NodeSummary{
 		{
-			ID:       "local",
-			Name:     localDisplay,
-			IsLocal:  true,
-			Status:   "online",
-			LastSeen: time.Now(),
-			OS:       localOV.OS,
-			Arch:     localOV.Arch,
-			CPUPct:   localOV.CPUPercent,
-			MemPct:   memPct,
+			ID:           "local",
+			Name:         localDisplay,
+			IsLocal:      true,
+			Status:       "online",
+			LastSeen:     time.Now(),
+			OS:           localOV.OS,
+			Arch:         localOV.Arch,
+			AgentVersion: localOV.AgentVersion,
+			UptimeSec:    localOV.UptimeSec,
+			CPUPct:       localOV.CPUPercent,
+			MemPct:       memPct,
+			DiskPct:      highestDiskPct(localOV.Disks),
+			TempC:        localOV.SoCTempC,
 		},
 	}
 
@@ -388,15 +407,19 @@ func (s *NodeStore) ListNodes(localOV SystemOverview) []NodeSummary {
 			mp = round1(float64(snap.MemUsedB) / float64(snap.MemTotalB) * 100)
 		}
 		out = append(out, NodeSummary{
-			ID:       n.ID,
-			Name:     n.Name,
-			IsLocal:  false,
-			Status:   status,
-			LastSeen: ls,
-			OS:       snap.OS,
-			Arch:     snap.Arch,
-			CPUPct:   snap.CPUPercent,
-			MemPct:   mp,
+			ID:           n.ID,
+			Name:         n.Name,
+			IsLocal:      false,
+			Status:       status,
+			LastSeen:     ls,
+			OS:           snap.OS,
+			Arch:         snap.Arch,
+			AgentVersion: snap.AgentVersion,
+			UptimeSec:    snap.UptimeSec,
+			CPUPct:       snap.CPUPercent,
+			MemPct:       mp,
+			DiskPct:      highestDiskPct(snap.Disks),
+			TempC:        snap.SoCTempC,
 		})
 	}
 	return out

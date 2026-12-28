@@ -12,7 +12,7 @@ export function DialogContent({
   children,
   title,
   ...props
-}: DialogPrimitive.DialogContentProps & { title: React.ReactNode }) {
+}: Omit<DialogPrimitive.DialogContentProps, "title"> & { title: React.ReactNode }) {
   return (
     <DialogPrimitive.Portal>
       <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs" />

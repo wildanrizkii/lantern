@@ -123,13 +123,6 @@ export function Select({
               setOpen(false);
             }
           }}
-          onInteractOutside={(e) => {
-            if (isEventInsideTrigger(e)) {
-              e.preventDefault();
-              suppressBriefly();
-              setOpen(false);
-            }
-          }}
           className="z-50 min-w-[7.5rem] overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--surface)] p-1 text-[var(--fg)] shadow-lg"
         >
           <SelectPrimitive.Viewport>

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/pbkdf2"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -18,11 +19,15 @@ import (
 )
 
 const (
-	sessionCookieName = "b860h_session"
-	sessionTTL        = 24 * time.Hour
-	maxLoginFailures  = 5
-	lockoutWindow     = 5 * time.Minute
-	maxAuditEntries   = 200
+	sessionCookieName  = "b860h_session"
+	sessionTTL         = 24 * time.Hour
+	maxLoginFailures   = 5
+	lockoutWindow      = 5 * time.Minute
+	maxAuditEntries    = 200
+	pbkdf2Iterations   = 100000
+	pbkdf2KeyLen       = 32
+	kdfPBKDF2SHA256    = "pbkdf2-sha256"
+	agentRateMaxPerMin = 120
 )
 
 type AuditEntry struct {
@@ -35,6 +40,7 @@ type AuditEntry struct {
 
 type AuthConfigFile struct {
 	Enabled bool   `json:"enabled"`
+	KDF     string `json:"kdf,omitempty"`
 	SaltHex string `json:"salt_hex,omitempty"`
 	HashHex string `json:"hash_hex,omitempty"`
 }
@@ -42,37 +48,68 @@ type AuthConfigFile struct {
 type SecurityManager struct {
 	passwordEnabled bool
 	hasPassword     bool
+	passwordKDF     string
 	passwordSalt    []byte
 	passwordHash    [32]byte
 	cookieSecure    bool
 	auditPath       string
 	authConfigPath  string
+	sessionsPath    string
 
-	mu       sync.Mutex
-	sessions map[string]time.Time
-	failures map[string][]time.Time
-	audit    []AuditEntry
+	mu            sync.Mutex
+	sessions      map[string]time.Time // key = SHA-256 hex digest of raw cookie token
+	failures      map[string][]time.Time
+	agentRequests map[string][]time.Time
+	audit         []AuditEntry
 }
 
 func NewSecurityManager(password, auditPath string, cookieSecure bool) *SecurityManager {
-	authConfigPath := filepath.Join(filepath.Dir(auditPath), "auth.json")
+	baseDir := filepath.Dir(auditPath)
 	sm := &SecurityManager{
 		cookieSecure:   cookieSecure,
 		auditPath:      auditPath,
-		authConfigPath: authConfigPath,
+		authConfigPath: filepath.Join(baseDir, "auth.json"),
+		sessionsPath:   filepath.Join(baseDir, "sessions.json"),
 		sessions:       make(map[string]time.Time),
 		failures:       make(map[string][]time.Time),
+		agentRequests:  make(map[string][]time.Time),
 	}
 	if !sm.loadAuthConfig() && strings.TrimSpace(password) != "" {
 		salt := make([]byte, 16)
 		_, _ = rand.Read(salt)
 		sm.passwordEnabled = true
 		sm.hasPassword = true
+		sm.passwordKDF = kdfPBKDF2SHA256
 		sm.passwordSalt = salt
-		sm.passwordHash = hashWithSalt(salt, password)
+		sm.passwordHash = hashPasswordPBKDF2(salt, password)
 	}
+	sm.loadSessions()
 	sm.loadAudit()
 	return sm
+}
+
+func hashTokenDigest(rawToken string) string {
+	sum := sha256.Sum256([]byte(rawToken))
+	return hex.EncodeToString(sum[:])
+}
+
+func hashPasswordPBKDF2(salt []byte, password string) [32]byte {
+	var out [32]byte
+	dk, err := pbkdf2.Key(sha256.New, password, salt, pbkdf2Iterations, pbkdf2KeyLen)
+	if err != nil {
+		return hashLegacySHA256(salt, password)
+	}
+	copy(out[:], dk)
+	return out
+}
+
+func hashLegacySHA256(salt []byte, password string) [32]byte {
+	h := sha256.New()
+	h.Write(salt)
+	h.Write([]byte(password))
+	var out [32]byte
+	copy(out[:], h.Sum(nil))
+	return out
 }
 
 func (sm *SecurityManager) loadAuthConfig() bool {
@@ -90,6 +127,7 @@ func (sm *SecurityManager) loadAuthConfig() bool {
 		if err1 == nil && err2 == nil && len(salt) > 0 && len(hash) == 32 {
 			sm.passwordSalt = salt
 			copy(sm.passwordHash[:], hash)
+			sm.passwordKDF = cfg.KDF
 			sm.hasPassword = true
 		}
 	}
@@ -104,6 +142,7 @@ func (sm *SecurityManager) saveAuthConfigLocked() error {
 	}
 	cfg := AuthConfigFile{
 		Enabled: sm.passwordEnabled,
+		KDF:     sm.passwordKDF,
 	}
 	if sm.hasPassword && len(sm.passwordSalt) > 0 {
 		cfg.SaltHex = hex.EncodeToString(sm.passwordSalt)
@@ -120,13 +159,36 @@ func (sm *SecurityManager) saveAuthConfigLocked() error {
 	return os.Rename(tmp, sm.authConfigPath)
 }
 
-func hashWithSalt(salt []byte, password string) [32]byte {
-	h := sha256.New()
-	h.Write(salt)
-	h.Write([]byte(password))
-	var out [32]byte
-	copy(out[:], h.Sum(nil))
-	return out
+func (sm *SecurityManager) loadSessions() {
+	b, err := os.ReadFile(sm.sessionsPath)
+	if err != nil {
+		return
+	}
+	var saved map[string]time.Time
+	if err := json.Unmarshal(b, &saved); err != nil {
+		return
+	}
+	now := time.Now()
+	for k, exp := range saved {
+		if now.Before(exp) && len(k) == 64 {
+			sm.sessions[k] = exp
+		}
+	}
+}
+
+func (sm *SecurityManager) saveSessionsLocked() {
+	dir := filepath.Dir(sm.sessionsPath)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return
+	}
+	b, err := json.Marshal(sm.sessions)
+	if err != nil {
+		return
+	}
+	tmp := sm.sessionsPath + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err == nil {
+		_ = os.Rename(tmp, sm.sessionsPath)
+	}
 }
 
 func (sm *SecurityManager) Enabled() bool {
@@ -141,19 +203,43 @@ func (sm *SecurityManager) HasPassword() bool {
 	return sm.hasPassword
 }
 
+func (sm *SecurityManager) AllowAgentReport(key string) bool {
+	if key == "" {
+		key = "unknown"
+	}
+	now := time.Now()
+	cutoff := now.Add(-time.Minute)
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	var recent []time.Time
+	for _, t := range sm.agentRequests[key] {
+		if t.After(cutoff) {
+			recent = append(recent, t)
+		}
+	}
+	if len(recent) >= agentRateMaxPerMin {
+		sm.agentRequests[key] = recent
+		return false
+	}
+	sm.agentRequests[key] = append(recent, now)
+	return true
+}
+
 func (sm *SecurityManager) issueSessionLocked(w http.ResponseWriter, r *http.Request) error {
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
 		return err
 	}
 	token := hex.EncodeToString(raw)
+	digest := hashTokenDigest(token)
 	now := time.Now()
 	for k, exp := range sm.sessions {
 		if now.After(exp) {
 			delete(sm.sessions, k)
 		}
 	}
-	sm.sessions[token] = now.Add(sessionTTL)
+	sm.sessions[digest] = now.Add(sessionTTL)
+	sm.saveSessionsLocked()
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookieName,
 		Value:    token,
@@ -164,6 +250,31 @@ func (sm *SecurityManager) issueSessionLocked(w http.ResponseWriter, r *http.Req
 		MaxAge:   int(sessionTTL.Seconds()),
 	})
 	return nil
+}
+
+func (sm *SecurityManager) verifyCandidate(salt []byte, expected [32]byte, kdf, password string) bool {
+	var candidate [32]byte
+	if kdf == kdfPBKDF2SHA256 {
+		candidate = hashPasswordPBKDF2(salt, password)
+	} else {
+		candidate = hashLegacySHA256(salt, password)
+	}
+	return subtle.ConstantTimeCompare(candidate[:], expected[:]) == 1
+}
+
+// Re-hash legacy SHA-256 credentials to PBKDF2 transparently after verification.
+func (sm *SecurityManager) maybeUpgradeKDFLocked(password string) {
+	if sm.passwordKDF == kdfPBKDF2SHA256 || !sm.hasPassword {
+		return
+	}
+	salt := make([]byte, 16)
+	if _, err := rand.Read(salt); err != nil {
+		return
+	}
+	sm.passwordSalt = salt
+	sm.passwordHash = hashPasswordPBKDF2(salt, password)
+	sm.passwordKDF = kdfPBKDF2SHA256
+	_ = sm.saveAuthConfigLocked()
 }
 
 func (sm *SecurityManager) ChangePassword(w http.ResponseWriter, r *http.Request, currentPassword, newPassword string) (int, error) {
@@ -181,7 +292,8 @@ func (sm *SecurityManager) ChangePassword(w http.ResponseWriter, r *http.Request
 	}
 	sm.mu.Lock()
 	sm.passwordSalt = salt
-	sm.passwordHash = hashWithSalt(salt, newPassword)
+	sm.passwordHash = hashPasswordPBKDF2(salt, newPassword)
+	sm.passwordKDF = kdfPBKDF2SHA256
 	sm.hasPassword = true
 	sm.passwordEnabled = true
 	if err := sm.saveAuthConfigLocked(); err != nil {
@@ -224,7 +336,8 @@ func (sm *SecurityManager) SetAuthEnabled(w http.ResponseWriter, r *http.Request
 			return http.StatusInternalServerError, fmt.Errorf("failed to generate salt")
 		}
 		sm.passwordSalt = salt
-		sm.passwordHash = hashWithSalt(salt, newPassword)
+		sm.passwordHash = hashPasswordPBKDF2(salt, newPassword)
+		sm.passwordKDF = kdfPBKDF2SHA256
 		sm.hasPassword = true
 	} else if !sm.hasPassword {
 		sm.mu.Unlock()
@@ -348,14 +461,16 @@ func (sm *SecurityManager) IsAuthenticated(r *http.Request) bool {
 	if err != nil || c.Value == "" {
 		return false
 	}
+	digest := hashTokenDigest(c.Value)
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
-	exp, ok := sm.sessions[c.Value]
+	exp, ok := sm.sessions[digest]
 	if !ok {
 		return false
 	}
 	if time.Now().After(exp) {
-		delete(sm.sessions, c.Value)
+		delete(sm.sessions, digest)
+		sm.saveSessionsLocked()
 		return false
 	}
 	return true
@@ -380,6 +495,7 @@ func (sm *SecurityManager) Login(w http.ResponseWriter, r *http.Request, passwor
 	ip := clientIP(r)
 	sm.mu.Lock()
 	enabled := sm.passwordEnabled
+	kdf := sm.passwordKDF
 	salt := append([]byte(nil), sm.passwordSalt...)
 	hash := sm.passwordHash
 	if !enabled {
@@ -388,48 +504,28 @@ func (sm *SecurityManager) Login(w http.ResponseWriter, r *http.Request, passwor
 	}
 	if sm.isRateLimitedLocked(ip) {
 		sm.mu.Unlock()
-		sm.RecordAudit(r, "login_blocked", "warn", "Terlalu banyak percobaan gagal (rate limit 5 menit)")
-		return http.StatusTooManyRequests, fmt.Errorf("terlalu banyak percobaan gagal, coba lagi dalam 5 menit")
+		sm.RecordAudit(r, "login_blocked", "warn", "Rate limit triggered (5 min lockout)")
+		return http.StatusTooManyRequests, fmt.Errorf("too many failed attempts, try again in 5 minutes")
 	}
 	sm.mu.Unlock()
 
-	candidate := hashWithSalt(salt, password)
-	if subtle.ConstantTimeCompare(candidate[:], hash[:]) != 1 {
+	if !sm.verifyCandidate(salt, hash, kdf, password) {
 		sm.mu.Lock()
 		sm.failures[ip] = append(sm.failures[ip], time.Now())
 		sm.mu.Unlock()
-		sm.RecordAudit(r, "login_fail", "fail", "Password/PIN salah")
-		return http.StatusUnauthorized, fmt.Errorf("password atau PIN salah")
+		sm.RecordAudit(r, "login_fail", "fail", "Invalid password/PIN")
+		return http.StatusUnauthorized, fmt.Errorf("invalid password or PIN")
 	}
-
-	raw := make([]byte, 32)
-	if _, err := rand.Read(raw); err != nil {
-		return http.StatusInternalServerError, fmt.Errorf("gagal membuat sesi")
-	}
-	token := hex.EncodeToString(raw)
 
 	sm.mu.Lock()
 	delete(sm.failures, ip)
-	// Clean expired sessions opportunistically
-	now := time.Now()
-	for k, exp := range sm.sessions {
-		if now.After(exp) {
-			delete(sm.sessions, k)
-		}
+	sm.maybeUpgradeKDFLocked(password)
+	if err := sm.issueSessionLocked(w, r); err != nil {
+		sm.mu.Unlock()
+		return http.StatusInternalServerError, fmt.Errorf("failed to create session")
 	}
-	sm.sessions[token] = now.Add(sessionTTL)
 	sm.mu.Unlock()
-
-	http.SetCookie(w, &http.Cookie{
-		Name:     sessionCookieName,
-		Value:    token,
-		Path:     "/",
-		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
-		Secure:   sm.cookieSecure || r.TLS != nil,
-		MaxAge:   int(sessionTTL.Seconds()),
-	})
-	sm.RecordAudit(r, "login_ok", "ok", "Login berhasil")
+	sm.RecordAudit(r, "login_ok", "ok", "Signed in")
 	return http.StatusOK, nil
 }
 
@@ -440,6 +536,7 @@ func (sm *SecurityManager) VerifyPassword(r *http.Request, password string) (int
 	ip := clientIP(r)
 	sm.mu.Lock()
 	enabled := sm.passwordEnabled
+	kdf := sm.passwordKDF
 	salt := append([]byte(nil), sm.passwordSalt...)
 	hash := sm.passwordHash
 	if !enabled {
@@ -456,21 +553,25 @@ func (sm *SecurityManager) VerifyPassword(r *http.Request, password string) (int
 	if strings.TrimSpace(password) == "" {
 		return http.StatusUnauthorized, fmt.Errorf("password or PIN is required")
 	}
-	candidate := hashWithSalt(salt, password)
-	if subtle.ConstantTimeCompare(candidate[:], hash[:]) != 1 {
+	if !sm.verifyCandidate(salt, hash, kdf, password) {
 		sm.mu.Lock()
 		sm.failures[ip] = append(sm.failures[ip], time.Now())
 		sm.mu.Unlock()
 		sm.RecordAudit(r, "reauth_fail", "fail", "Invalid password/PIN on "+r.URL.Path)
 		return http.StatusUnauthorized, fmt.Errorf("invalid password or PIN")
 	}
+	sm.mu.Lock()
+	sm.maybeUpgradeKDFLocked(password)
+	sm.mu.Unlock()
 	return http.StatusOK, nil
 }
 
 func (sm *SecurityManager) Logout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(sessionCookieName); err == nil && c.Value != "" {
+		digest := hashTokenDigest(c.Value)
 		sm.mu.Lock()
-		delete(sm.sessions, c.Value)
+		delete(sm.sessions, digest)
+		sm.saveSessionsLocked()
 		sm.mu.Unlock()
 	}
 	http.SetCookie(w, &http.Cookie{
@@ -482,7 +583,7 @@ func (sm *SecurityManager) Logout(w http.ResponseWriter, r *http.Request) {
 		MaxAge:   -1,
 	})
 	if sm.passwordEnabled {
-		sm.RecordAudit(r, "logout", "ok", "Logout")
+		sm.RecordAudit(r, "logout", "ok", "Signed out")
 	}
 }
 

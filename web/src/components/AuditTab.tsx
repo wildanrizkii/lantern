@@ -1,5 +1,6 @@
-import { AlertTriangle, CheckCircle2, Lock, ShieldCheck } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Download, Lock, ShieldCheck } from "lucide-react";
 import type { AuditEntry, PaginatedResult } from "../types";
+import { Button } from "./ui/Button";
 import { Pagination } from "./ui/Pagination";
 import { TableSkeleton } from "./ui/Skeleton";
 
@@ -29,7 +30,7 @@ export function AuditTab({ data, authEnabled, loading, isFetching, onPageChange 
           <p className="mt-1 text-xs text-[var(--fg-muted)]">
             {authEnabled
               ? "All /api/* endpoints require an HttpOnly session cookie."
-              : "Set PANEL_PASSWORD in the systemd environment file to enable sign-in."}
+              : "Enable protection in Settings or set PANEL_PASSWORD."}
           </p>
         </div>
 
@@ -38,9 +39,9 @@ export function AuditTab({ data, authEnabled, loading, isFetching, onPageChange 
             <span>Active Guards</span>
             <ShieldCheck aria-hidden="true" className="h-4 w-4 text-emerald-500" />
           </div>
-          <div className="mt-1.5 text-base font-bold">Rate Limit · CSRF · CSP</div>
+          <div className="mt-1.5 text-base font-bold">PBKDF2 · Rate Limit · CSRF</div>
           <p className="mt-1 text-xs text-[var(--fg-muted)]">
-            5 failed attempts / 5 min lockout, Origin check, path &amp; container validation.
+            Persistent hashed sessions, 5-attempt lockout, Origin checks on all mutations.
           </p>
         </div>
 
@@ -54,7 +55,24 @@ export function AuditTab({ data, authEnabled, loading, isFetching, onPageChange 
       </div>
 
       <section className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4">
-        <h2 className="mb-3 text-sm font-semibold">Sensitive Action Audit Log</h2>
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold">Sensitive Action Audit Log</h2>
+          <div className="flex items-center gap-1.5">
+            <Button asChild variant="secondary" size="sm">
+              <a href="/api/audit/export?format=csv">
+                <Download aria-hidden="true" className="h-3.5 w-3.5" />
+                CSV
+              </a>
+            </Button>
+            <Button asChild variant="secondary" size="sm">
+              <a href="/api/audit/export?format=json">
+                <Download aria-hidden="true" className="h-3.5 w-3.5" />
+                JSON
+              </a>
+            </Button>
+          </div>
+        </div>
+
         {loading ? (
           <TableSkeleton rows={6} />
         ) : entries.length === 0 ? (

@@ -7,14 +7,22 @@ import {
   KeyRound,
   LogOut,
   Moon,
+  Plus,
   RotateCcw,
   Send,
   Shield,
   SlidersHorizontal,
   Sun,
+  Trash2,
+  Wrench,
 } from "lucide-react";
 import { toast } from "sonner";
-import type { AuthSettings, NotificationSettings } from "../types";
+import type {
+  AuthSettings,
+  NotificationSettings,
+  ServicesConfig,
+  TelegramConfigStatus,
+} from "../types";
 import { Button } from "./ui/Button";
 import { Input } from "./ui/Input";
 import { LanternLogo } from "./ui/LanternLogo";
@@ -45,17 +53,29 @@ const DEFAULT_NOTIF: NotificationSettings = {
   smart_error_alert: true,
   vps_unreachable_alert: true,
   node_offline_alert: true,
+  remote_cpu_alert: true,
+  remote_cpu_threshold: 90,
+  remote_mem_alert: true,
+  remote_mem_threshold: 90,
+  remote_disk_alert: true,
+  remote_disk_threshold: 85,
+  recovery_alerts: true,
+  daily_digest_enabled: false,
+  daily_digest_hour: 8,
 };
 
 interface Props {
   authSettings?: AuthSettings;
   notifSettings?: NotificationSettings;
+  telegramConfig?: TelegramConfigStatus;
+  servicesConfig?: ServicesConfig;
   dark: boolean;
   refreshMs: RefreshMs;
   onToggleDark: (dark: boolean) => void;
   onRefreshMsChange: (ms: RefreshMs) => void;
   onAuthChanged: () => void;
   onNotifChanged: () => void;
+  onServicesChanged: () => void;
   onResetNodeCache: () => void;
   onRequestLogout: () => void;
 }
@@ -63,12 +83,15 @@ interface Props {
 export function SettingsTab({
   authSettings,
   notifSettings,
+  telegramConfig,
+  servicesConfig,
   dark,
   refreshMs,
   onToggleDark,
   onRefreshMsChange,
   onAuthChanged,
   onNotifChanged,
+  onServicesChanged,
   onResetNodeCache,
   onRequestLogout,
 }: Props) {
@@ -79,6 +102,19 @@ export function SettingsTab({
   const [ns, setNs] = useState<NotificationSettings>(notifSettings ?? DEFAULT_NOTIF);
   const [savingNotif, setSavingNotif] = useState(false);
   const [sendingTest, setSendingTest] = useState(false);
+  const [sendingDigest, setSendingDigest] = useState(false);
+
+  // Telegram credentials state
+  const [tgToken, setTgToken] = useState("");
+  const [tgChatId, setTgChatId] = useState("");
+  const [tgPassword, setTgPassword] = useState("");
+  const [showTgToken, setShowTgToken] = useState(false);
+  const [savingTg, setSavingTg] = useState(false);
+
+  // Core services config state
+  const [units, setUnits] = useState<string[]>(servicesConfig?.units ?? []);
+  const [newUnit, setNewUnit] = useState("");
+  const [savingUnits, setSavingUnits] = useState(false);
 
   // Change password state
   const [currentPw, setCurrentPw] = useState("");
@@ -95,8 +131,12 @@ export function SettingsTab({
   const [togglingAuth, setTogglingAuth] = useState(false);
 
   useEffect(() => {
-    if (notifSettings) setNs(notifSettings);
+    if (notifSettings) setNs({ ...DEFAULT_NOTIF, ...notifSettings });
   }, [notifSettings]);
+
+  useEffect(() => {
+    if (servicesConfig?.units) setUnits(servicesConfig.units);
+  }, [servicesConfig]);
 
   const saveNotifSettings = async (next: NotificationSettings) => {
     setNs(next);
@@ -131,6 +171,80 @@ export function SettingsTab({
     } finally {
       setSendingTest(false);
     }
+  };
+
+  const sendDigestNow = async () => {
+    setSendingDigest(true);
+    try {
+      const res = await fetch("/api/notifications/digest", { method: "POST" });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error || "Failed to send digest");
+      toast.success("Daily digest sent to Telegram.");
+      onNotifChanged();
+    } catch (err) {
+      toast.error((err as Error).message);
+    } finally {
+      setSendingDigest(false);
+    }
+  };
+
+  const handleSaveTelegram = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingTg(true);
+    try {
+      const res = await fetch("/api/notifications/telegram", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          bot_token: tgToken.trim(),
+          chat_id: tgChatId.trim(),
+          password: tgPassword,
+        }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error || "Failed to save Telegram credentials");
+      setTgToken("");
+      setTgChatId("");
+      setTgPassword("");
+      toast.success("Telegram credentials updated.");
+      onNotifChanged();
+    } catch (err) {
+      toast.error((err as Error).message);
+    } finally {
+      setSavingTg(false);
+    }
+  };
+
+  const persistUnits = async (nextUnits: string[]) => {
+    setSavingUnits(true);
+    try {
+      const res = await fetch("/api/services/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ units: nextUnits }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error || "Failed to save services");
+      setUnits(body.units ?? nextUnits);
+      toast.success("Monitored services updated.");
+      onServicesChanged();
+    } catch (err) {
+      toast.error((err as Error).message);
+    } finally {
+      setSavingUnits(false);
+    }
+  };
+
+  const handleAddUnit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = newUnit.trim();
+    if (!cleaned) return;
+    if (units.includes(cleaned)) {
+      toast.error("Unit is already in the list.");
+      return;
+    }
+    setNewUnit("");
+    void persistUnits([...units, cleaned]);
   };
 
   const handlePasswordSubmit = async (e: React.FormEvent) => {
@@ -234,7 +348,7 @@ export function SettingsTab({
 
   return (
     <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-      {/* Left column: Account & Security + Preferences */}
+      {/* Left column: Security, Preferences, Core Services */}
       <div className="space-y-4">
         <section className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4">
           <div className="mb-3 flex items-center gap-2">
@@ -247,7 +361,7 @@ export function SettingsTab({
               <div className="text-xs font-semibold text-[var(--fg)]">Require Password / PIN</div>
               <p className="mt-0.5 text-[11px] text-[var(--fg-muted)]">
                 {authEnabled
-                  ? "Enabled. Visitors must sign in with an HttpOnly session."
+                  ? "Enabled. Sessions use PBKDF2 hashing and persist across restarts."
                   : "Disabled. Anyone on your LAN or Tailnet can access this panel."}
               </p>
             </div>
@@ -344,7 +458,7 @@ export function SettingsTab({
             <div className="flex items-center justify-between gap-3">
               <div>
                 <div className="font-medium text-[var(--fg)]">Dark Mode</div>
-                <p className="text-[11px] text-[var(--fg-muted)]">Switch between dark and light appearance.</p>
+                <p className="text-[11px] text-[var(--fg-muted)]">Saved automatically in this browser.</p>
               </div>
               <Button variant="secondary" size="sm" onClick={() => onToggleDark(!dark)}>
                 {dark ? <Sun aria-hidden="true" className="h-3.5 w-3.5" /> : <Moon aria-hidden="true" className="h-3.5 w-3.5" />}
@@ -390,101 +504,265 @@ export function SettingsTab({
             )}
           </div>
         </section>
+
+        <section className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4">
+          <div className="mb-3 flex items-center gap-2">
+            <Wrench aria-hidden="true" className="h-4 w-4 text-[var(--accent)]" />
+            <h2 className="text-sm font-semibold">Monitored Core Services</h2>
+          </div>
+          <p className="mb-3 text-[11px] text-[var(--fg-muted)]">
+            Customize the <code>systemd</code> units tracked on the Overview tab (<code>.service</code> or <code>.timer</code>).
+          </p>
+          <div className="mb-3 space-y-1.5 text-xs">
+            {units.map((u) => (
+              <div key={u} className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface-muted)]/60 px-2.5 py-1.5">
+                <span className="truncate font-mono">{u}</span>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={savingUnits || units.length <= 1}
+                  onClick={() => persistUnits(units.filter((item) => item !== u))}
+                  aria-label={`Remove ${u}`}
+                >
+                  <Trash2 aria-hidden="true" className="h-3.5 w-3.5 text-rose-500" />
+                </Button>
+              </div>
+            ))}
+          </div>
+          <form onSubmit={handleAddUnit} className="flex gap-2">
+            <Input
+              value={newUnit}
+              onChange={(e) => setNewUnit(e.target.value)}
+              placeholder="nginx.service"
+              className="font-mono text-xs"
+            />
+            <Button type="submit" variant="secondary" size="sm" disabled={savingUnits || !newUnit.trim()}>
+              <Plus aria-hidden="true" className="h-3.5 w-3.5" />
+              Add
+            </Button>
+          </form>
+        </section>
       </div>
 
-      {/* Right column: Telegram Notification Rules */}
-      <section className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4">
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Bell aria-hidden="true" className="h-4 w-4 text-[var(--accent)]" />
-            <h2 className="text-sm font-semibold">Manage Alerts (Telegram)</h2>
+      {/* Right column: Telegram Bot Credentials & Alert Rules */}
+      <div className="space-y-4">
+        <section className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Send aria-hidden="true" className="h-4 w-4 text-[var(--accent)]" />
+              <h2 className="text-sm font-semibold">Telegram Credentials</h2>
+            </div>
+            <span
+              className={`rounded px-2 py-0.5 text-[10px] font-semibold uppercase ${
+                telegramConfig?.configured
+                  ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                  : "bg-amber-500/15 text-amber-800 dark:text-amber-300"
+              }`}
+            >
+              {telegramConfig?.configured ? `Configured (${telegramConfig.source})` : "Not set"}
+            </span>
           </div>
-          <Button variant="secondary" size="sm" disabled={sendingTest} onClick={sendTestTelegram}>
-            <Send aria-hidden="true" className="h-3.5 w-3.5" />
-            {sendingTest ? "Sending..." : "Send Test"}
-          </Button>
-        </div>
+          {telegramConfig?.configured && (
+            <p className="mb-3 font-mono text-[11px] text-[var(--fg-muted)]">
+              Token: {telegramConfig.token_masked} · Chat ID: {telegramConfig.chat_id_masked}
+            </p>
+          )}
+          <form onSubmit={handleSaveTelegram} className="space-y-2.5 text-xs">
+            <label className="block space-y-1">
+              <span className="text-[11px] font-medium text-[var(--fg-muted)]">Bot Token</span>
+              <div className="relative">
+                <Input
+                  type={showTgToken ? "text" : "password"}
+                  value={tgToken}
+                  onChange={(e) => setTgToken(e.target.value)}
+                  placeholder="123456:ABC-..."
+                  required
+                  className="pr-9 font-mono"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowTgToken((v) => !v)}
+                  aria-label={showTgToken ? "Hide bot token" : "Show bot token"}
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-1 text-[var(--fg-muted)] hover:text-[var(--fg)]"
+                >
+                  {showTgToken ? <Eye aria-hidden="true" className="h-3.5 w-3.5" /> : <EyeOff aria-hidden="true" className="h-3.5 w-3.5" />}
+                </button>
+              </div>
+            </label>
+            <label className="block space-y-1">
+              <span className="text-[11px] font-medium text-[var(--fg-muted)]">Chat ID</span>
+              <Input
+                value={tgChatId}
+                onChange={(e) => setTgChatId(e.target.value)}
+                placeholder="987654321"
+                required
+                className="font-mono"
+              />
+            </label>
+            {authEnabled && (
+              <label className="block space-y-1">
+                <span className="text-[11px] font-medium text-[var(--fg-muted)]">Confirm Password / PIN</span>
+                <Input
+                  type="password"
+                  value={tgPassword}
+                  onChange={(e) => setTgPassword(e.target.value)}
+                  placeholder="Enter password / PIN"
+                  required
+                />
+              </label>
+            )}
+            <div className="flex justify-end">
+              <Button type="submit" variant="primary" size="sm" disabled={savingTg || !tgToken.trim() || !tgChatId.trim() || (authEnabled && !tgPassword)}>
+                {savingTg ? "Saving..." : "Save Credentials"}
+              </Button>
+            </div>
+          </form>
+        </section>
 
-        <p className="mb-3 text-[11px] text-[var(--fg-muted)]">
-          Watchdog checks run every 5 minutes with a 1-hour cooldown per alert type. Changes save automatically.
-        </p>
+        <section className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Bell aria-hidden="true" className="h-4 w-4 text-[var(--accent)]" />
+              <h2 className="text-sm font-semibold">Manage Alerts (Telegram)</h2>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <Button variant="secondary" size="sm" disabled={sendingDigest} onClick={sendDigestNow}>
+                {sendingDigest ? "Sending..." : "Send Digest"}
+              </Button>
+              <Button variant="secondary" size="sm" disabled={sendingTest} onClick={sendTestTelegram}>
+                <Send aria-hidden="true" className="h-3.5 w-3.5" />
+                {sendingTest ? "Sending..." : "Test"}
+              </Button>
+            </div>
+          </div>
 
-        <div className="space-y-2.5 text-xs">
-          <NotifRow
-            label="Backup succeeded"
-            checked={ns.backup_success}
-            disabled={savingNotif}
-            onChange={(v) => saveNotifSettings({ ...ns, backup_success: v })}
-          />
-          <NotifRow
-            label="Backup failed / aborted"
-            checked={ns.backup_failure}
-            disabled={savingNotif}
-            onChange={(v) => saveNotifSettings({ ...ns, backup_failure: v })}
-          />
-          <div className="border-t border-[var(--border)] pt-2.5">
+          <p className="mb-3 text-[11px] text-[var(--fg-muted)]">
+            Watchdog checks run every 5 minutes with a 1-hour cooldown per alert key. Changes save automatically.
+          </p>
+
+          <div className="space-y-2.5 text-xs">
             <NotifRow
-              label="SoC temperature alert (°C)"
-              checked={ns.soc_temp_alert}
+              label="Backup succeeded"
+              checked={ns.backup_success}
               disabled={savingNotif}
-              threshold={ns.soc_temp_threshold}
-              onThresholdChange={(val) => setNs({ ...ns, soc_temp_threshold: val })}
+              onChange={(v) => saveNotifSettings({ ...ns, backup_success: v })}
+            />
+            <NotifRow
+              label="Backup failed / aborted"
+              checked={ns.backup_failure}
+              disabled={savingNotif}
+              onChange={(v) => saveNotifSettings({ ...ns, backup_failure: v })}
+            />
+            <div className="border-t border-[var(--border)] pt-2.5">
+              <NotifRow
+                label="SoC temperature alert (°C)"
+                checked={ns.soc_temp_alert}
+                disabled={savingNotif}
+                threshold={ns.soc_temp_threshold}
+                onThresholdChange={(val) => setNs({ ...ns, soc_temp_threshold: val })}
+                onThresholdBlur={() => saveNotifSettings(ns)}
+                onChange={(v) => saveNotifSettings({ ...ns, soc_temp_alert: v })}
+              />
+            </div>
+            <NotifRow
+              label="HDD temperature alert (°C)"
+              checked={ns.hdd_temp_alert}
+              disabled={savingNotif}
+              threshold={ns.hdd_temp_threshold}
+              onThresholdChange={(val) => setNs({ ...ns, hdd_temp_threshold: val })}
               onThresholdBlur={() => saveNotifSettings(ns)}
-              onChange={(v) => saveNotifSettings({ ...ns, soc_temp_alert: v })}
+              onChange={(v) => saveNotifSettings({ ...ns, hdd_temp_alert: v })}
             />
-          </div>
-          <NotifRow
-            label="HDD temperature alert (°C)"
-            checked={ns.hdd_temp_alert}
-            disabled={savingNotif}
-            threshold={ns.hdd_temp_threshold}
-            onThresholdChange={(val) => setNs({ ...ns, hdd_temp_threshold: val })}
-            onThresholdBlur={() => saveNotifSettings(ns)}
-            onChange={(v) => saveNotifSettings({ ...ns, hdd_temp_alert: v })}
-          />
-          <NotifRow
-            label="eMMC usage alert (%)"
-            checked={ns.emmc_disk_alert}
-            disabled={savingNotif}
-            threshold={ns.emmc_threshold}
-            onThresholdChange={(val) => setNs({ ...ns, emmc_threshold: val })}
-            onThresholdBlur={() => saveNotifSettings(ns)}
-            onChange={(v) => saveNotifSettings({ ...ns, emmc_disk_alert: v })}
-          />
-          <div className="border-t border-[var(--border)] pt-2.5">
             <NotifRow
-              label="/mnt/storage unmounted or read-only"
-              checked={ns.hdd_unmounted_alert}
+              label="eMMC usage alert (%)"
+              checked={ns.emmc_disk_alert}
               disabled={savingNotif}
-              onChange={(v) => saveNotifSettings({ ...ns, hdd_unmounted_alert: v })}
+              threshold={ns.emmc_threshold}
+              onThresholdChange={(val) => setNs({ ...ns, emmc_threshold: val })}
+              onThresholdBlur={() => saveNotifSettings(ns)}
+              onChange={(v) => saveNotifSettings({ ...ns, emmc_disk_alert: v })}
+            />
+            <div className="border-t border-[var(--border)] pt-2.5">
+              <NotifRow
+                label="/mnt/storage unmounted or read-only"
+                checked={ns.hdd_unmounted_alert}
+                disabled={savingNotif}
+                onChange={(v) => saveNotifSettings({ ...ns, hdd_unmounted_alert: v })}
+              />
+            </div>
+            <NotifRow
+              label="USB reset / I/O error detected"
+              checked={ns.usb_reset_alert}
+              disabled={savingNotif}
+              onChange={(v) => saveNotifSettings({ ...ns, usb_reset_alert: v })}
+            />
+            <NotifRow
+              label="SMART bad-sector counter > 0"
+              checked={ns.smart_error_alert}
+              disabled={savingNotif}
+              onChange={(v) => saveNotifSettings({ ...ns, smart_error_alert: v })}
+            />
+            <NotifRow
+              label="VPS unreachable"
+              checked={ns.vps_unreachable_alert}
+              disabled={savingNotif}
+              onChange={(v) => saveNotifSettings({ ...ns, vps_unreachable_alert: v })}
+            />
+            <div className="border-t border-[var(--border)] pt-2.5">
+              <NotifRow
+                label="Remote node offline (>5 min)"
+                checked={ns.node_offline_alert}
+                disabled={savingNotif}
+                onChange={(v) => saveNotifSettings({ ...ns, node_offline_alert: v })}
+              />
+            </div>
+            <NotifRow
+              label="Remote node CPU alert (%)"
+              checked={ns.remote_cpu_alert}
+              disabled={savingNotif}
+              threshold={ns.remote_cpu_threshold}
+              onThresholdChange={(val) => setNs({ ...ns, remote_cpu_threshold: val })}
+              onThresholdBlur={() => saveNotifSettings(ns)}
+              onChange={(v) => saveNotifSettings({ ...ns, remote_cpu_alert: v })}
+            />
+            <NotifRow
+              label="Remote node memory alert (%)"
+              checked={ns.remote_mem_alert}
+              disabled={savingNotif}
+              threshold={ns.remote_mem_threshold}
+              onThresholdChange={(val) => setNs({ ...ns, remote_mem_threshold: val })}
+              onThresholdBlur={() => saveNotifSettings(ns)}
+              onChange={(v) => saveNotifSettings({ ...ns, remote_mem_alert: v })}
+            />
+            <NotifRow
+              label="Remote node disk alert (%)"
+              checked={ns.remote_disk_alert}
+              disabled={savingNotif}
+              threshold={ns.remote_disk_threshold}
+              onThresholdChange={(val) => setNs({ ...ns, remote_disk_threshold: val })}
+              onThresholdBlur={() => saveNotifSettings(ns)}
+              onChange={(v) => saveNotifSettings({ ...ns, remote_disk_alert: v })}
+            />
+            <div className="border-t border-[var(--border)] pt-2.5">
+              <NotifRow
+                label="Send recovery alerts when resolved"
+                checked={ns.recovery_alerts}
+                disabled={savingNotif}
+                onChange={(v) => saveNotifSettings({ ...ns, recovery_alerts: v })}
+              />
+            </div>
+            <NotifRow
+              label="Daily digest summary (hour 0–23)"
+              checked={ns.daily_digest_enabled}
+              disabled={savingNotif}
+              threshold={ns.daily_digest_hour}
+              onThresholdChange={(val) => setNs({ ...ns, daily_digest_hour: val })}
+              onThresholdBlur={() => saveNotifSettings(ns)}
+              onChange={(v) => saveNotifSettings({ ...ns, daily_digest_enabled: v })}
             />
           </div>
-          <NotifRow
-            label="USB reset / I/O error detected"
-            checked={ns.usb_reset_alert}
-            disabled={savingNotif}
-            onChange={(v) => saveNotifSettings({ ...ns, usb_reset_alert: v })}
-          />
-          <NotifRow
-            label="SMART bad-sector counter > 0"
-            checked={ns.smart_error_alert}
-            disabled={savingNotif}
-            onChange={(v) => saveNotifSettings({ ...ns, smart_error_alert: v })}
-          />
-          <NotifRow
-            label="VPS unreachable"
-            checked={ns.vps_unreachable_alert}
-            disabled={savingNotif}
-            onChange={(v) => saveNotifSettings({ ...ns, vps_unreachable_alert: v })}
-          />
-          <NotifRow
-            label="Remote node offline (>3 min)"
-            checked={ns.node_offline_alert}
-            disabled={savingNotif}
-            onChange={(v) => saveNotifSettings({ ...ns, node_offline_alert: v })}
-          />
-        </div>
-      </section>
+        </section>
+      </div>
 
       {/* About lantern */}
       <section className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 lg:col-span-2">
@@ -501,7 +779,7 @@ export function SettingsTab({
                 lantern<span className="text-amber-500">.</span>
               </h2>
               <p className="mt-1 max-w-2xl text-xs text-[var(--fg-muted)]">
-                Lightweight single-binary home server and multi-server monitoring dashboard built for Armbian / Linux hosts. Tracks system metrics, Docker, systemd, SMART health, PostgreSQL backups, and Telegram alerts with a minimal footprint.
+                Lightweight single-binary home server and multi-server monitoring dashboard built for Armbian / Linux hosts. Tracks system metrics, processes, Docker, systemd, SMART health, PostgreSQL backups, and Telegram alerts with a minimal footprint.
               </p>
             </div>
           </div>
@@ -519,7 +797,7 @@ export function SettingsTab({
         <dl className="mt-4 grid grid-cols-2 gap-3 border-t border-[var(--border)] pt-4 text-xs sm:grid-cols-4">
           <div>
             <dt className="text-[11px] text-[var(--fg-muted)]">Version</dt>
-            <dd className="mt-0.5 font-mono font-semibold text-[var(--fg)]">v2.0</dd>
+            <dd className="mt-0.5 font-mono font-semibold text-[var(--fg)]">v2.1.0</dd>
           </div>
           <div>
             <dt className="text-[11px] text-[var(--fg-muted)]">Architecture</dt>
@@ -531,7 +809,7 @@ export function SettingsTab({
           </div>
           <div>
             <dt className="text-[11px] text-[var(--fg-muted)]">License</dt>
-            <dd className="mt-0.5 font-medium text-[var(--fg)]">Open Source</dd>
+            <dd className="mt-0.5 font-medium text-[var(--fg)]">MIT</dd>
           </div>
         </dl>
       </section>

@@ -35,6 +35,15 @@ export interface ContainerInfo {
   mem_usage?: string;
 }
 
+export interface ProcessInfo {
+  pid: number;
+  user: string;
+  cpu_percent: number;
+  mem_percent: number;
+  mem_rss_b: number;
+  command: string;
+}
+
 export interface ServiceStatus {
   name: string;
   state: string;
@@ -74,6 +83,7 @@ export interface SystemOverview {
   os: string;
   kernel: string;
   arch: string;
+  agent_version?: string;
   uptime_sec: number;
   cpu_percent: number;
   cpu_cores: number;
@@ -91,6 +101,7 @@ export interface SystemOverview {
   disk_write_bps: number;
   containers: ContainerInfo[];
   services: ServiceStatus[];
+  top_processes?: ProcessInfo[];
   network_info: NetworkInfo;
   lazy_init_running: boolean;
   hdd_mounted: boolean;
@@ -196,6 +207,8 @@ export interface BackupReport {
   total_size_b: number;
   daily_count: number;
   weekly_count: number;
+  last_backup_age_hours: number;
+  backup_stale: boolean;
   files: BackupFile[];
   trend: BackupTrendPoint[];
   logs: string[];
@@ -207,6 +220,17 @@ export interface TelegramLogEntry {
   type: string;
   status: string;
   message: string;
+}
+
+export interface TelegramConfigStatus {
+  configured: boolean;
+  token_masked: string;
+  chat_id_masked: string;
+  source: "ui" | "env" | "none";
+}
+
+export interface ServicesConfig {
+  units: string[];
 }
 
 export interface PaginatedResult<T> {
@@ -225,8 +249,12 @@ export interface NodeSummary {
   last_seen: string;
   os?: string;
   arch?: string;
+  agent_version?: string;
+  uptime_sec?: number;
   cpu_percent?: number;
   mem_percent?: number;
+  disk_percent?: number;
+  temp_c?: number;
 }
 
 export interface NotificationSettings {
@@ -243,6 +271,15 @@ export interface NotificationSettings {
   smart_error_alert: boolean;
   vps_unreachable_alert: boolean;
   node_offline_alert: boolean;
+  remote_cpu_alert: boolean;
+  remote_cpu_threshold: number;
+  remote_mem_alert: boolean;
+  remote_mem_threshold: number;
+  remote_disk_alert: boolean;
+  remote_disk_threshold: number;
+  recovery_alerts: boolean;
+  daily_digest_enabled: boolean;
+  daily_digest_hour: number;
 }
 
 export interface QuickLink {

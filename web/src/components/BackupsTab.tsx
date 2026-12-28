@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import {
+  AlertTriangle,
   Bell,
   CalendarClock,
   CheckCircle2,
@@ -12,6 +13,7 @@ import {
   Settings2,
   ShieldCheck,
   Terminal,
+  Trash2,
   TrendingUp,
 } from "lucide-react";
 import {
@@ -24,10 +26,11 @@ import {
   YAxis,
 } from "recharts";
 import { toast } from "sonner";
-import type { BackupReport, PaginatedResult, TelegramLogEntry } from "../types";
+import type { BackupFile, BackupReport, PaginatedResult, TelegramLogEntry } from "../types";
 import { formatBytes } from "../types";
 import { AnimatedTabs, type TabItem } from "./ui/Tabs";
 import { Button } from "./ui/Button";
+import { Dialog, DialogContent } from "./ui/Dialog";
 import { Input } from "./ui/Input";
 import { Pagination } from "./ui/Pagination";
 import { TableSkeleton } from "./ui/Skeleton";
@@ -45,6 +48,7 @@ interface Props {
   notifications?: PaginatedResult<TelegramLogEntry>;
   notifLoading?: boolean;
   notifFetching?: boolean;
+  authEnabled?: boolean;
   onNotifPageChange: (page: number) => void;
   hddFreeBytes: number;
   isTriggering: boolean;
@@ -65,6 +69,7 @@ export function BackupsTab({
   notifications,
   notifLoading,
   notifFetching,
+  authEnabled = false,
   onNotifPageChange,
   hddFreeBytes,
   isTriggering,
@@ -82,6 +87,10 @@ export function BackupsTab({
   const [saving, setSaving] = useState(false);
   const [sendingTest, setSendingTest] = useState(false);
   const [verifyingKey, setVerifyingKey] = useState<string | null>(null);
+  const [confirmRunOpen, setConfirmRunOpen] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<BackupFile | null>(null);
+  const [deletePw, setDeletePw] = useState("");
+  const [deleting, setDeleting] = useState(false);
 
   const sendTestTelegram = async () => {
     setSendingTest(true);
@@ -178,8 +187,49 @@ export function BackupsTab({
     }
   };
 
+  const confirmDelete = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!deleteTarget) return;
+    setDeleting(true);
+    try {
+      const res = await fetch("/api/backups/file", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tier: deleteTarget.tier,
+          file: deleteTarget.name,
+          password: deletePw,
+        }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error || "Failed to delete backup archive");
+      toast.success(`Deleted ${deleteTarget.name}.`);
+      setDeleteTarget(null);
+      setDeletePw("");
+      onConfigSaved();
+    } catch (err) {
+      toast.error((err as Error).message);
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const ageLabel =
+    backups.last_backup_age_hours >= 0 ? `${backups.last_backup_age_hours}h ago` : "none";
+
   return (
     <div className="space-y-4">
+      {backups.backup_stale && (
+        <div className="flex items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-800 dark:text-amber-200">
+          <AlertTriangle aria-hidden="true" className="h-4 w-4 shrink-0" />
+          <span>
+            {backups.last_backup_age_hours < 0
+              ? "No daily backup archive was found yet."
+              : `Latest daily backup is ${backups.last_backup_age_hours}h old (>26h threshold). Check the backup timer and VPS connectivity.`}
+          </span>
+        </div>
+      )}
+
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4">
         <div>
           <div className="flex flex-wrap items-center gap-2">
@@ -195,6 +245,15 @@ export function BackupsTab({
               }`}
             >
               Timer {backups.timer_active ? "Active" : "Inactive"}
+            </span>
+            <span
+              className={`rounded-md px-2 py-0.5 text-xs font-semibold tabular-nums ${
+                backups.backup_stale
+                  ? "bg-amber-500/15 text-amber-800 dark:text-amber-300"
+                  : "bg-teal-500/15 text-teal-700 dark:text-teal-300"
+              }`}
+            >
+              Last: {ageLabel}
             </span>
             {backups.vps_check && (
               <span
@@ -225,7 +284,7 @@ export function BackupsTab({
             <Settings2 aria-hidden="true" className="h-4 w-4" />
             Edit Schedule
           </Button>
-          <Button variant="primary" onClick={onRunNow} disabled={isTriggering || !backups.hdd_mounted}>
+          <Button variant="primary" onClick={() => setConfirmRunOpen(true)} disabled={isTriggering || !backups.hdd_mounted}>
             <Play aria-hidden="true" className="h-4 w-4" />
             {isTriggering ? "Starting..." : "Run Backup"}
           </Button>
@@ -372,7 +431,7 @@ export function BackupsTab({
           </p>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[640px] border-collapse text-left text-xs">
+            <table className="w-full min-w-[680px] border-collapse text-left text-xs">
               <thead>
                 <tr className="border-b border-[var(--border)] text-[var(--fg-muted)]">
                   <th className="py-2 pr-3 font-medium">Filename</th>
@@ -422,6 +481,17 @@ export function BackupsTab({
                               Download
                             </a>
                           </Button>
+                          <Button
+                            variant="danger"
+                            size="sm"
+                            onClick={() => {
+                              setDeletePw("");
+                              setDeleteTarget(f);
+                            }}
+                          >
+                            <Trash2 aria-hidden="true" className="h-3.5 w-3.5" />
+                            Delete
+                          </Button>
                         </div>
                       </td>
                     </tr>
@@ -440,10 +510,16 @@ export function BackupsTab({
               <Send aria-hidden="true" className="h-4 w-4 text-[var(--accent)]" />
               Telegram Notification Log
             </h3>
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Button asChild variant="secondary" size="sm">
+                <a href="/api/notifications/export?format=csv">
+                  <Download aria-hidden="true" className="h-3.5 w-3.5" />
+                  CSV
+                </a>
+              </Button>
               <Button variant="secondary" size="sm" onClick={onOpenSettings}>
                 <Bell aria-hidden="true" className="h-3.5 w-3.5" />
-                Manage Alerts
+                Alerts
               </Button>
               <Button variant="secondary" size="sm" disabled={sendingTest} onClick={sendTestTelegram}>
                 <Send aria-hidden="true" className="h-3.5 w-3.5" />
@@ -486,15 +562,89 @@ export function BackupsTab({
         </section>
 
         <section className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4">
-          <h3 className="mb-2 flex items-center gap-2 text-sm font-semibold">
-            <Terminal aria-hidden="true" className="h-4 w-4 text-[var(--accent)]" />
-            Recent Backup Log
-          </h3>
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <h3 className="flex items-center gap-2 text-sm font-semibold">
+              <Terminal aria-hidden="true" className="h-4 w-4 text-[var(--accent)]" />
+              Recent Backup Log
+            </h3>
+            <div className="flex items-center gap-1.5">
+              <Button asChild variant="secondary" size="sm">
+                <a href="/api/backups/logs/export?format=txt">
+                  <Download aria-hidden="true" className="h-3.5 w-3.5" />
+                  TXT
+                </a>
+              </Button>
+              <Button asChild variant="secondary" size="sm">
+                <a href="/api/backups/logs/export?format=json">
+                  <Download aria-hidden="true" className="h-3.5 w-3.5" />
+                  JSON
+                </a>
+              </Button>
+            </div>
+          </div>
           <pre className="max-h-56 overflow-auto rounded-lg border border-[var(--border)] bg-[var(--surface-muted)] p-3 font-mono text-xs leading-relaxed text-[var(--fg)]">
             {backups.logs.length > 0 ? backups.logs.join("\n") : "No backup logs recorded yet."}
           </pre>
         </section>
       </div>
+
+      {/* Confirm Manual Backup */}
+      <Dialog open={confirmRunOpen} onOpenChange={setConfirmRunOpen}>
+        <DialogContent title="Run manual backup now?" className="max-w-sm">
+          <div className="space-y-4 p-4 text-xs text-[var(--fg-muted)]">
+            <p>
+              This triggers the backup service for <span className="font-mono text-[var(--fg)]">{backups.db_name}</span> in the background.
+            </p>
+            <div className="flex justify-end gap-2">
+              <Button variant="secondary" size="sm" onClick={() => setConfirmRunOpen(false)}>
+                Cancel
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() => {
+                  setConfirmRunOpen(false);
+                  onRunNow();
+                }}
+              >
+                Start Backup
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Confirm Delete Archive */}
+      <Dialog open={deleteTarget !== null} onOpenChange={(o) => !o && setDeleteTarget(null)}>
+        <DialogContent title="Delete backup archive?" className="max-w-sm">
+          <form onSubmit={confirmDelete} className="space-y-4 p-4 text-xs text-[var(--fg-muted)]">
+            <p>
+              Permanently remove <span className="font-mono text-[var(--fg)]">{deleteTarget?.name}</span> ({deleteTarget?.tier}) from disk. This cannot be undone.
+            </p>
+            {authEnabled && (
+              <label className="block space-y-1">
+                <span className="font-medium text-[var(--fg)]">Confirm with password / PIN</span>
+                <Input
+                  type="password"
+                  value={deletePw}
+                  onChange={(e) => setDeletePw(e.target.value)}
+                  placeholder="Enter password / PIN"
+                  required
+                  autoFocus
+                />
+              </label>
+            )}
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="secondary" size="sm" onClick={() => setDeleteTarget(null)}>
+                Cancel
+              </Button>
+              <Button type="submit" variant="danger" size="sm" disabled={deleting || (authEnabled && !deletePw)}>
+                {deleting ? "Deleting..." : "Delete Archive"}
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

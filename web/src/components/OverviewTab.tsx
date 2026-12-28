@@ -1,15 +1,19 @@
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   Activity,
   Clock,
   Container,
   Cpu,
   HardDrive,
+  ListOrdered,
   MemoryStick,
   Network,
+  Play,
   RotateCw,
+  Search,
   ShieldAlert,
   ShieldCheck,
+  Square,
   Terminal,
   Thermometer,
 } from "lucide-react";
@@ -28,8 +32,10 @@ import { formatBytes, formatUptime } from "../types";
 import { AnimatedTabs, type TabItem } from "./ui/Tabs";
 import { Button } from "./ui/Button";
 import { Dialog, DialogContent } from "./ui/Dialog";
+import { Input } from "./ui/Input";
 
 type RangeValue = "1h" | "6h" | "24h";
+type ProcSort = "cpu" | "mem";
 
 const RANGE_ITEMS: TabItem<RangeValue>[] = [
   { value: "1h", label: "1h" },
@@ -37,17 +43,42 @@ const RANGE_ITEMS: TabItem<RangeValue>[] = [
   { value: "24h", label: "24h" },
 ];
 
+const PROC_SORT_ITEMS: TabItem<ProcSort>[] = [
+  { value: "cpu", label: "CPU" },
+  { value: "mem", label: "Memory" },
+];
+
 interface Props {
   overview: SystemOverview;
   history: HistoryPoint[];
   range: RangeValue;
+  authEnabled?: boolean;
+  isLocalNode?: boolean;
   onRangeChange: (r: RangeValue) => void;
   onRefresh: () => void;
 }
 
-export function OverviewTab({ overview, history, range, onRangeChange, onRefresh }: Props) {
-  const [logModal, setLogModal] = useState<{ name: string; lines: string[]; loading: boolean } | null>(null);
-  const [restarting, setRestarting] = useState<string | null>(null);
+type ConfirmAction =
+  | { kind: "docker"; container: string; action: "stop" | "restart" }
+  | { kind: "service"; unit: string };
+
+export function OverviewTab({
+  overview,
+  history,
+  range,
+  authEnabled = false,
+  isLocalNode = true,
+  onRangeChange,
+  onRefresh,
+}: Props) {
+  const [logModal, setLogModal] = useState<{ title: string; lines: string[]; loading: boolean } | null>(null);
+  const [dockerSearch, setDockerSearch] = useState("");
+  const [busyDocker, setBusyDocker] = useState<string | null>(null);
+  const [busyService, setBusyService] = useState<string | null>(null);
+  const [procSort, setProcSort] = useState<ProcSort>("cpu");
+  const [confirmAction, setConfirmAction] = useState<ConfirmAction | null>(null);
+  const [confirmPw, setConfirmPw] = useState("");
+  const [confirmBusy, setConfirmBusy] = useState(false);
   const logAbortRef = useRef<AbortController | null>(null);
 
   const memPct =
@@ -62,19 +93,38 @@ export function OverviewTab({ overview, history, range, onRangeChange, onRefresh
   const wd = overview.usb_watchdog;
   const usbHealthy = wd.reset_count === 0 && wd.error_count === 0;
 
-  const openLogs = async (name: string) => {
+  const filteredContainers = useMemo(() => {
+    const q = dockerSearch.trim().toLowerCase();
+    if (!q) return overview.containers;
+    return overview.containers.filter(
+      (c) =>
+        c.name.toLowerCase().includes(q) ||
+        c.image.toLowerCase().includes(q) ||
+        c.state.toLowerCase().includes(q)
+    );
+  }, [overview.containers, dockerSearch]);
+
+  const sortedProcesses = useMemo(() => {
+    const list = [...(overview.top_processes ?? [])];
+    if (procSort === "mem") {
+      list.sort((a, b) => b.mem_rss_b - a.mem_rss_b);
+    } else {
+      list.sort((a, b) => b.cpu_percent - a.cpu_percent);
+    }
+    return list;
+  }, [overview.top_processes, procSort]);
+
+  const openLogs = async (url: string, title: string) => {
     logAbortRef.current?.abort();
     const ctrl = new AbortController();
     logAbortRef.current = ctrl;
-    setLogModal({ name, lines: [], loading: true });
+    setLogModal({ title, lines: [], loading: true });
     try {
-      const res = await fetch(`/api/docker/logs?container=${encodeURIComponent(name)}&tail=80`, {
-        signal: ctrl.signal,
-      });
+      const res = await fetch(url, { signal: ctrl.signal });
       const body = await res.json();
       if (ctrl.signal.aborted) return;
       if (!res.ok) throw new Error(body.error || "Failed to load logs");
-      setLogModal({ name, lines: body.lines ?? [], loading: false });
+      setLogModal({ title, lines: body.lines ?? [], loading: false });
     } catch (e) {
       if (ctrl.signal.aborted) return;
       toast.error((e as Error).message);
@@ -82,20 +132,64 @@ export function OverviewTab({ overview, history, range, onRangeChange, onRefresh
     }
   };
 
-  const restartContainer = async (name: string) => {
-    setRestarting(name);
+  const runDockerStart = async (name: string) => {
+    setBusyDocker(name);
     try {
-      const res = await fetch(`/api/docker/restart?container=${encodeURIComponent(name)}`, { method: "POST" });
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        throw new Error(body.error || "Failed to restart container");
-      }
-      toast.success(`Container ${name} restarted.`);
+      const res = await fetch("/api/docker/action", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ container: name, action: "start" }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error || "Failed to start container");
+      toast.success(`Container ${name} started.`);
       onRefresh();
     } catch (e) {
       toast.error((e as Error).message);
     } finally {
-      setRestarting(null);
+      setBusyDocker(null);
+    }
+  };
+
+  const submitConfirmedAction = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!confirmAction) return;
+    setConfirmBusy(true);
+    try {
+      if (confirmAction.kind === "docker") {
+        setBusyDocker(confirmAction.container);
+        const res = await fetch("/api/docker/action", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            container: confirmAction.container,
+            action: confirmAction.action,
+            password: confirmPw,
+          }),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(body.error || "Container action failed");
+        toast.success(`Container ${confirmAction.container}: ${confirmAction.action} sent.`);
+      } else {
+        setBusyService(confirmAction.unit);
+        const res = await fetch("/api/services/restart", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ unit: confirmAction.unit, password: confirmPw }),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(body.error || "Failed to restart service");
+        toast.success(`Service ${confirmAction.unit} restarted.`);
+      }
+      setConfirmAction(null);
+      setConfirmPw("");
+      onRefresh();
+    } catch (err) {
+      toast.error((err as Error).message);
+    } finally {
+      setConfirmBusy(false);
+      setBusyDocker(null);
+      setBusyService(null);
     }
   };
 
@@ -333,56 +427,162 @@ export function OverviewTab({ overview, history, range, onRangeChange, onRefresh
         </section>
 
         <section className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4">
-          <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold">
-            <Container aria-hidden="true" className="h-4 w-4 text-[var(--accent)]" />
-            Docker Containers ({overview.containers.length})
-          </h2>
-          {overview.containers.length === 0 ? (
-            <p className="text-sm text-[var(--fg-muted)]">No containers detected.</p>
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <h2 className="flex items-center gap-2 text-sm font-semibold">
+              <Container aria-hidden="true" className="h-4 w-4 text-[var(--accent)]" />
+              Docker Containers ({filteredContainers.length})
+            </h2>
+            {overview.containers.length > 0 && (
+              <div className="w-44">
+                <Input
+                  type="search"
+                  value={dockerSearch}
+                  onChange={(e) => setDockerSearch(e.target.value)}
+                  placeholder="Filter container..."
+                  icon={<Search className="h-3.5 w-3.5" />}
+                  className="min-h-[30px] text-xs"
+                />
+              </div>
+            )}
+          </div>
+          {filteredContainers.length === 0 ? (
+            <p className="text-sm text-[var(--fg-muted)]">
+              {dockerSearch ? "No containers match your filter." : "No containers detected."}
+            </p>
           ) : (
             <div className="divide-y divide-[var(--border)]">
-              {overview.containers.map((c) => (
-                <div key={c.name} className="flex flex-wrap items-center justify-between gap-2 py-2.5 first:pt-0 last:pb-0">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="truncate text-sm font-medium">{c.name}</span>
-                      <span
-                        className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                          c.state === "running"
-                            ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                            : "bg-rose-500/15 text-rose-700 dark:text-rose-300"
-                        }`}
-                      >
-                        {c.state}
-                      </span>
+              {filteredContainers.map((c) => {
+                const running = c.state === "running";
+                const isBusy = busyDocker === c.name;
+                return (
+                  <div key={c.name} className="flex flex-wrap items-center justify-between gap-2 py-2.5 first:pt-0 last:pb-0">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="truncate text-sm font-medium">{c.name}</span>
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                            running
+                              ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                              : "bg-rose-500/15 text-rose-700 dark:text-rose-300"
+                          }`}
+                        >
+                          {c.state}
+                        </span>
+                      </div>
+                      <div className="truncate font-mono text-[11px] text-[var(--fg-muted)] tabular-nums">
+                        {c.cpu_perc || c.mem_usage
+                          ? `${c.cpu_perc ?? "-"} CPU · ${c.mem_usage ?? "-"}`
+                          : `${c.image} · ${c.status}`}
+                      </div>
                     </div>
-                    <div className="truncate font-mono text-[11px] text-[var(--fg-muted)] tabular-nums">
-                      {c.cpu_perc || c.mem_usage
-                        ? `${c.cpu_perc ?? "-"} CPU · ${c.mem_usage ?? "-"}`
-                        : `${c.image} · ${c.status}`}
-                    </div>
+                    {isLocalNode && (
+                      <div className="flex shrink-0 items-center gap-1">
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          onClick={() =>
+                            openLogs(
+                              `/api/docker/logs?container=${encodeURIComponent(c.name)}&tail=80`,
+                              `Container Logs: ${c.name}`
+                            )
+                          }
+                        >
+                          <Terminal aria-hidden="true" className="h-3.5 w-3.5" />
+                          Logs
+                        </Button>
+                        {!running ? (
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            disabled={isBusy}
+                            onClick={() => runDockerStart(c.name)}
+                          >
+                            <Play aria-hidden="true" className="h-3.5 w-3.5" />
+                            Start
+                          </Button>
+                        ) : (
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            disabled={isBusy}
+                            onClick={() => {
+                              setConfirmPw("");
+                              setConfirmAction({ kind: "docker", container: c.name, action: "stop" });
+                            }}
+                          >
+                            <Square aria-hidden="true" className="h-3.5 w-3.5" />
+                            Stop
+                          </Button>
+                        )}
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          disabled={isBusy}
+                          onClick={() => {
+                            setConfirmPw("");
+                            setConfirmAction({ kind: "docker", container: c.name, action: "restart" });
+                          }}
+                        >
+                          <RotateCw aria-hidden="true" className={`h-3.5 w-3.5 ${isBusy ? "animate-spin" : ""}`} />
+                          Restart
+                        </Button>
+                      </div>
+                    )}
                   </div>
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    <Button variant="secondary" size="sm" onClick={() => openLogs(c.name)}>
-                      <Terminal aria-hidden="true" className="h-3.5 w-3.5" />
-                      Logs
-                    </Button>
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      disabled={restarting === c.name}
-                      onClick={() => restartContainer(c.name)}
-                    >
-                      <RotateCw aria-hidden="true" className={`h-3.5 w-3.5 ${restarting === c.name ? "animate-spin" : ""}`} />
-                      Restart
-                    </Button>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </section>
       </div>
+
+      {/* Top Processes Viewer */}
+      <section className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h2 className="flex items-center gap-2 text-sm font-semibold">
+            <ListOrdered aria-hidden="true" className="h-4 w-4 text-[var(--accent)]" />
+            Top Processes ({sortedProcesses.length})
+          </h2>
+          <AnimatedTabs
+            items={PROC_SORT_ITEMS}
+            value={procSort}
+            onChange={setProcSort}
+            variant="pill"
+            size="sm"
+            ariaLabel="Sort processes by"
+          />
+        </div>
+        {sortedProcesses.length === 0 ? (
+          <p className="text-xs text-[var(--fg-muted)]">No process snapshot available for this node yet.</p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[520px] border-collapse text-left text-xs">
+              <thead>
+                <tr className="border-b border-[var(--border)] text-[var(--fg-muted)]">
+                  <th className="py-2 pr-3 font-medium">PID</th>
+                  <th className="py-2 pr-3 font-medium">User</th>
+                  <th className="py-2 pr-3 font-medium">Command</th>
+                  <th className="py-2 pr-3 text-right font-medium">CPU %</th>
+                  <th className="py-2 pr-3 text-right font-medium">RAM %</th>
+                  <th className="py-2 text-right font-medium">RSS</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--border)] tabular-nums">
+                {sortedProcesses.slice(0, 10).map((p) => (
+                  <tr key={p.pid}>
+                    <td className="py-2 pr-3 font-mono text-[var(--fg-muted)]">{p.pid}</td>
+                    <td className="py-2 pr-3 text-[var(--fg-muted)]">{p.user}</td>
+                    <td className="py-2 pr-3 font-mono font-medium">{p.command}</td>
+                    <td className="py-2 pr-3 text-right">{p.cpu_percent.toFixed(1)}%</td>
+                    <td className="py-2 pr-3 text-right">{p.mem_percent.toFixed(1)}%</td>
+                    <td className="py-2 text-right text-[var(--fg-muted)]">{formatBytes(p.mem_rss_b)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
 
       {/* Network IPs + Ping & Core systemd Services */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
@@ -437,19 +637,50 @@ export function OverviewTab({ overview, history, range, onRangeChange, onRefresh
           ) : (
             <div className="divide-y divide-[var(--border)] text-xs">
               {overview.services.map((s) => (
-                <div key={s.name} className="flex items-center justify-between py-2 first:pt-0 last:pb-0">
-                  <span className="font-mono font-medium">{s.name}</span>
-                  <span
-                    className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${
-                      s.state === "active"
-                        ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                        : s.state === "failed"
-                        ? "bg-rose-500/15 text-rose-700 dark:text-rose-300"
-                        : "bg-amber-500/15 text-amber-800 dark:text-amber-300"
-                    }`}
-                  >
-                    {s.state}
-                  </span>
+                <div key={s.name} className="flex flex-wrap items-center justify-between gap-2 py-2 first:pt-0 last:pb-0">
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono font-medium">{s.name}</span>
+                    <span
+                      className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${
+                        s.state === "active"
+                          ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                          : s.state === "failed"
+                          ? "bg-rose-500/15 text-rose-700 dark:text-rose-300"
+                          : "bg-amber-500/15 text-amber-800 dark:text-amber-300"
+                      }`}
+                    >
+                      {s.state}
+                    </span>
+                  </div>
+                  {isLocalNode && (
+                    <div className="flex items-center gap-1">
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() =>
+                          openLogs(
+                            `/api/services/logs?unit=${encodeURIComponent(s.name)}&tail=80`,
+                            `Service Logs: ${s.name}`
+                          )
+                        }
+                      >
+                        <Terminal aria-hidden="true" className="h-3.5 w-3.5" />
+                        Logs
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        disabled={busyService === s.name}
+                        onClick={() => {
+                          setConfirmPw("");
+                          setConfirmAction({ kind: "service", unit: s.name });
+                        }}
+                      >
+                        <RotateCw aria-hidden="true" className={`h-3.5 w-3.5 ${busyService === s.name ? "animate-spin" : ""}`} />
+                        Restart
+                      </Button>
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
@@ -457,6 +688,7 @@ export function OverviewTab({ overview, history, range, onRangeChange, onRefresh
         </section>
       </div>
 
+      {/* Log Viewer Dialog */}
       <Dialog
         open={Boolean(logModal)}
         onOpenChange={(open) => {
@@ -470,13 +702,59 @@ export function OverviewTab({ overview, history, range, onRangeChange, onRefresh
           title={
             <>
               <Terminal aria-hidden="true" className="h-4 w-4 text-[var(--accent)]" />
-              Container Logs: <span className="font-mono">{logModal?.name}</span>
+              <span className="font-mono text-xs sm:text-sm">{logModal?.title}</span>
             </>
           }
         >
           <pre className="flex-1 overflow-auto p-4 font-mono text-xs leading-relaxed text-[var(--fg)]">
             {logModal?.loading ? "Loading logs..." : logModal?.lines.join("\n") || "(empty)"}
           </pre>
+        </DialogContent>
+      </Dialog>
+
+      {/* Action Confirmation / Re-auth Dialog */}
+      <Dialog open={confirmAction !== null} onOpenChange={(o) => !o && setConfirmAction(null)}>
+        <DialogContent
+          title={
+            confirmAction?.kind === "docker"
+              ? `${confirmAction.action === "stop" ? "Stop" : "Restart"} container ${confirmAction.container}?`
+              : `Restart service ${confirmAction?.unit ?? ""}?`
+          }
+          className="max-w-sm"
+        >
+          <form onSubmit={submitConfirmedAction} className="space-y-4 p-4 text-xs text-[var(--fg-muted)]">
+            <p>
+              {confirmAction?.kind === "docker"
+                ? `This will ${confirmAction.action} the Docker container "${confirmAction.container}".`
+                : `This will run systemctl restart ${confirmAction?.unit}.`}
+            </p>
+            {authEnabled && (
+              <label className="block space-y-1">
+                <span className="font-medium text-[var(--fg)]">Confirm with password / PIN</span>
+                <Input
+                  type="password"
+                  value={confirmPw}
+                  onChange={(e) => setConfirmPw(e.target.value)}
+                  placeholder="Enter password / PIN"
+                  required
+                  autoFocus
+                />
+              </label>
+            )}
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="secondary" size="sm" onClick={() => setConfirmAction(null)}>
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                variant={confirmAction?.kind === "docker" && confirmAction.action === "stop" ? "danger" : "primary"}
+                size="sm"
+                disabled={confirmBusy || (authEnabled && !confirmPw)}
+              >
+                {confirmBusy ? "Working..." : "Confirm"}
+              </Button>
+            </div>
+          </form>
         </DialogContent>
       </Dialog>
     </div>

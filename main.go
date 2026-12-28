@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"embed"
+	"encoding/csv"
 	"encoding/json"
 	"flag"
 	"io/fs"
@@ -36,6 +37,21 @@ func envInt(key string, fallback int) int {
 	return fallback
 }
 
+func envCSV(key string) []string {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	var out []string
+	for _, p := range parts {
+		if s := strings.TrimSpace(p); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 func main() {
 	mode := flag.String("mode", envOr("LANTERN_MODE", "hub"), "run mode: hub or agent")
 	flag.Parse()
@@ -65,6 +81,7 @@ func main() {
 		DailyKeep:   envInt("PANEL_DAILY_KEEP", 30),
 		WeeklyKeep:  envInt("PANEL_WEEKLY_KEEP", 84),
 		PanelToken:  envOr("PANEL_TOKEN", ""),
+		Services:    envCSV("PANEL_SERVICES"),
 	}
 
 	panelPassword := envOr("PANEL_PASSWORD", cfg.PanelToken)
@@ -81,9 +98,9 @@ func main() {
 
 	guard := func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			if r.Method == http.MethodPost && !isSameOrigin(r) {
-				security.RecordAudit(r, "csrf_blocked", "warn", r.URL.Path)
-				writeJSON(w, http.StatusForbidden, map[string]string{"error": "origin tidak diizinkan"})
+			if r.Method != http.MethodGet && r.Method != http.MethodHead && !isSameOrigin(r) {
+				security.RecordAudit(r, "csrf_blocked", "warn", r.Method+" "+r.URL.Path)
+				writeJSON(w, http.StatusForbidden, map[string]string{"error": "origin not allowed"})
 				return
 			}
 			if !security.IsAuthenticated(r) {
@@ -104,7 +121,7 @@ func main() {
 
 	mux.HandleFunc("POST /api/auth/login", func(w http.ResponseWriter, r *http.Request) {
 		if !isSameOrigin(r) {
-			writeJSON(w, http.StatusForbidden, map[string]string{"error": "origin tidak diizinkan"})
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "origin not allowed"})
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 4096)
@@ -112,7 +129,7 @@ func main() {
 			Password string `json:"password"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "payload tidak valid"})
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid payload"})
 			return
 		}
 		status, err := security.Login(w, r, body.Password)
@@ -125,7 +142,7 @@ func main() {
 
 	mux.HandleFunc("POST /api/auth/logout", func(w http.ResponseWriter, r *http.Request) {
 		if !isSameOrigin(r) {
-			writeJSON(w, http.StatusForbidden, map[string]string{"error": "origin tidak diizinkan"})
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "origin not allowed"})
 			return
 		}
 		security.Logout(w, r)
@@ -184,14 +201,21 @@ func main() {
 		})
 	}))
 
-	// Agent ingest endpoint (uses per-node Bearer token, no browser Origin required)
+	// Agent ingest endpoint (per-node Bearer token, rate-limited per IP)
 	mux.HandleFunc("POST /api/agents/report", func(w http.ResponseWriter, r *http.Request) {
-		r.Body = http.MaxBytesReader(w, r.Body, 65536)
+		if !security.AllowAgentReport(clientIP(r)) {
+			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "rate limit exceeded"})
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 131072)
 		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 		var payload AgentReportPayload
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid payload"})
 			return
+		}
+		if payload.AgentVersion != "" && payload.Overview.AgentVersion == "" {
+			payload.Overview.AgentVersion = payload.AgentVersion
 		}
 		if err := nodeStore.VerifyAndIngest(payload.NodeID, token, payload.Overview); err != nil {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
@@ -230,10 +254,6 @@ func main() {
 	}))
 
 	mux.HandleFunc("PATCH /api/nodes/{id}", guard(func(w http.ResponseWriter, r *http.Request) {
-		if !isSameOrigin(r) {
-			writeJSON(w, http.StatusForbidden, map[string]string{"error": "origin not allowed"})
-			return
-		}
 		r.Body = http.MaxBytesReader(w, r.Body, 4096)
 		var body struct {
 			Name string `json:"name"`
@@ -269,10 +289,6 @@ func main() {
 	}))
 
 	mux.HandleFunc("DELETE /api/nodes/{id}", guard(func(w http.ResponseWriter, r *http.Request) {
-		if !isSameOrigin(r) {
-			writeJSON(w, http.StatusForbidden, map[string]string{"error": "origin not allowed"})
-			return
-		}
 		id := r.PathValue("id")
 		if err := nodeStore.DeleteNode(id); err != nil {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
@@ -297,6 +313,23 @@ func main() {
 		writeJSON(w, http.StatusOK, collector.GetOverview())
 	}))
 
+	mux.HandleFunc("GET /api/processes", guard(func(w http.ResponseWriter, r *http.Request) {
+		nodeID := strings.TrimSpace(r.URL.Query().Get("node"))
+		sortBy := strings.TrimSpace(r.URL.Query().Get("sort"))
+		var procs []ProcessInfo
+		if nodeID != "" && nodeID != "local" {
+			ov, ok := nodeStore.GetOverview(nodeID)
+			if !ok {
+				writeJSON(w, http.StatusNotFound, map[string]string{"error": "waiting for first agent report"})
+				return
+			}
+			procs = ov.TopProcesses
+		} else {
+			procs = collector.readTopProcessesCached()
+		}
+		writeJSON(w, http.StatusOK, sortProcesses(procs, sortBy))
+	}))
+
 	mux.HandleFunc("GET /api/history", guard(func(w http.ResponseWriter, r *http.Request) {
 		rng := r.URL.Query().Get("range")
 		if rng == "" {
@@ -308,6 +341,64 @@ func main() {
 			return
 		}
 		writeJSON(w, http.StatusOK, collector.GetHistory(rng))
+	}))
+
+	// Configurable systemd services endpoints
+	mux.HandleFunc("GET /api/services/config", guard(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"units": collector.GetServiceUnits()})
+	}))
+
+	mux.HandleFunc("POST /api/services/config", guard(func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, 8192)
+		var body struct {
+			Units []string `json:"units"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid payload"})
+			return
+		}
+		saved, err := collector.SaveServiceUnits(body.Units)
+		if err != nil {
+			security.RecordAudit(r, "services_config", "fail", err.Error())
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		security.RecordAudit(r, "services_config", "ok", "Updated monitored units ("+strconv.Itoa(len(saved))+")")
+		writeJSON(w, http.StatusOK, map[string]any{"units": saved})
+	}))
+
+	mux.HandleFunc("GET /api/services/logs", guard(func(w http.ResponseWriter, r *http.Request) {
+		unit := r.URL.Query().Get("unit")
+		tail, _ := strconv.Atoi(r.URL.Query().Get("tail"))
+		lines, err := collector.GetServiceLogs(unit, tail)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"unit": unit, "lines": lines})
+	}))
+
+	mux.HandleFunc("POST /api/services/restart", guard(func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, 4096)
+		var body struct {
+			Unit     string `json:"unit"`
+			Password string `json:"password"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid payload"})
+			return
+		}
+		if status, err := security.VerifyPassword(r, body.Password); err != nil {
+			writeJSON(w, status, map[string]string{"error": err.Error()})
+			return
+		}
+		if err := collector.RestartService(body.Unit); err != nil {
+			security.RecordAudit(r, "service_restart", "fail", body.Unit+": "+err.Error())
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		security.RecordAudit(r, "service_restart", "ok", body.Unit)
+		writeJSON(w, http.StatusOK, map[string]string{"status": "restarted"})
 	}))
 
 	mux.HandleFunc("GET /api/smart", guard(func(w http.ResponseWriter, r *http.Request) {
@@ -360,7 +451,7 @@ func main() {
 			WeeklyKeepDays int    `json:"weekly_keep_days"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "payload tidak valid"})
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid payload"})
 			return
 		}
 		if err := collector.UpdateBackupConfig(body.OnCalendar, body.DailyKeepDays, body.WeeklyKeepDays); err != nil {
@@ -379,7 +470,7 @@ func main() {
 			File string `json:"file"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "payload tidak valid"})
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid payload"})
 			return
 		}
 		ok, msg := collector.VerifyBackup(body.Tier, body.File)
@@ -390,6 +481,30 @@ func main() {
 		}
 		security.RecordAudit(r, "backup_verify", "fail", body.Tier+"/"+filepath.Base(body.File))
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "message": msg})
+	}))
+
+	mux.HandleFunc("DELETE /api/backups/file", guard(func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, 4096)
+		var body struct {
+			Tier     string `json:"tier"`
+			File     string `json:"file"`
+			Password string `json:"password"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid payload"})
+			return
+		}
+		if status, err := security.VerifyPassword(r, body.Password); err != nil {
+			writeJSON(w, status, map[string]string{"error": err.Error()})
+			return
+		}
+		if err := collector.DeleteBackup(body.Tier, body.File); err != nil {
+			security.RecordAudit(r, "backup_delete", "fail", body.Tier+"/"+filepath.Base(body.File)+": "+err.Error())
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		security.RecordAudit(r, "backup_delete", "ok", body.Tier+"/"+filepath.Base(body.File))
+		writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 	}))
 
 	mux.HandleFunc("GET /api/backups/download", guard(func(w http.ResponseWriter, r *http.Request) {
@@ -418,13 +533,25 @@ func main() {
 		http.ServeFile(w, r, full)
 	}))
 
+	mux.HandleFunc("GET /api/backups/logs/export", guard(func(w http.ResponseWriter, r *http.Request) {
+		lines := collector.GetBackupLogLines(1000)
+		if r.URL.Query().Get("format") == "json" {
+			w.Header().Set("Content-Disposition", `attachment; filename="lantern-backup-logs.json"`)
+			writeJSON(w, http.StatusOK, map[string]any{"lines": lines})
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Header().Set("Content-Disposition", `attachment; filename="lantern-backup-logs.txt"`)
+		_, _ = w.Write([]byte(strings.Join(lines, "\n") + "\n"))
+	}))
+
 	mux.HandleFunc("POST /api/backups/run", guard(func(w http.ResponseWriter, r *http.Request) {
 		if err := collector.TriggerBackup(); err != nil {
 			security.RecordAudit(r, "backup_run", "fail", err.Error())
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
-		security.RecordAudit(r, "backup_run", "ok", "Backup manual dipicu")
+		security.RecordAudit(r, "backup_run", "ok", "Manual backup triggered")
 		writeJSON(w, http.StatusAccepted, map[string]string{"status": "started"})
 	}))
 
@@ -436,6 +563,23 @@ func main() {
 			return
 		}
 		writeJSON(w, http.StatusOK, collector.GetTelegramLogs())
+	}))
+
+	mux.HandleFunc("GET /api/notifications/export", guard(func(w http.ResponseWriter, r *http.Request) {
+		entries := collector.GetTelegramLogs()
+		if r.URL.Query().Get("format") == "csv" {
+			w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+			w.Header().Set("Content-Disposition", `attachment; filename="lantern-notifications.csv"`)
+			cw := csv.NewWriter(w)
+			_ = cw.Write([]string{"time", "type", "status", "message"})
+			for _, e := range entries {
+				_ = cw.Write([]string{e.Time, e.Type, e.Status, e.Message})
+			}
+			cw.Flush()
+			return
+		}
+		w.Header().Set("Content-Disposition", `attachment; filename="lantern-notifications.json"`)
+		writeJSON(w, http.StatusOK, entries)
 	}))
 
 	mux.HandleFunc("GET /api/notifications/settings", guard(func(w http.ResponseWriter, r *http.Request) {
@@ -458,6 +602,34 @@ func main() {
 		writeJSON(w, http.StatusOK, notifier.GetSettings())
 	}))
 
+	mux.HandleFunc("GET /api/notifications/telegram", guard(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, notifier.GetTelegramConfig())
+	}))
+
+	mux.HandleFunc("POST /api/notifications/telegram", guard(func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, 4096)
+		var body struct {
+			BotToken string `json:"bot_token"`
+			ChatID   string `json:"chat_id"`
+			Password string `json:"password"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid payload"})
+			return
+		}
+		if status, err := security.VerifyPassword(r, body.Password); err != nil {
+			writeJSON(w, status, map[string]string{"error": err.Error()})
+			return
+		}
+		if err := notifier.SaveTelegramConfig(body.BotToken, body.ChatID); err != nil {
+			security.RecordAudit(r, "telegram_config", "fail", err.Error())
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		security.RecordAudit(r, "telegram_config", "ok", "Updated Telegram credentials via UI")
+		writeJSON(w, http.StatusOK, notifier.GetTelegramConfig())
+	}))
+
 	mux.HandleFunc("POST /api/notifications/test", guard(func(w http.ResponseWriter, r *http.Request) {
 		if err := notifier.Send("test", "lantern test notification: Telegram delivery is working."); err != nil {
 			security.RecordAudit(r, "notif_test", "fail", err.Error())
@@ -465,6 +637,16 @@ func main() {
 			return
 		}
 		security.RecordAudit(r, "notif_test", "ok", "Sent Telegram test notification")
+		writeJSON(w, http.StatusOK, map[string]string{"status": "sent"})
+	}))
+
+	mux.HandleFunc("POST /api/notifications/digest", guard(func(w http.ResponseWriter, r *http.Request) {
+		if err := notifier.SendDailyDigest(); err != nil {
+			security.RecordAudit(r, "notif_digest", "fail", err.Error())
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		security.RecordAudit(r, "notif_digest", "ok", "Sent Telegram daily digest")
 		writeJSON(w, http.StatusOK, map[string]string{"status": "sent"})
 	}))
 
@@ -478,6 +660,23 @@ func main() {
 		writeJSON(w, http.StatusOK, security.GetAudit())
 	}))
 
+	mux.HandleFunc("GET /api/audit/export", guard(func(w http.ResponseWriter, r *http.Request) {
+		entries := security.GetAudit()
+		if r.URL.Query().Get("format") == "csv" {
+			w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+			w.Header().Set("Content-Disposition", `attachment; filename="lantern-audit.csv"`)
+			cw := csv.NewWriter(w)
+			_ = cw.Write([]string{"time", "action", "status", "ip", "details"})
+			for _, e := range entries {
+				_ = cw.Write([]string{e.Time, e.Action, e.Status, e.IP, e.Details})
+			}
+			cw.Flush()
+			return
+		}
+		w.Header().Set("Content-Disposition", `attachment; filename="lantern-audit.json"`)
+		writeJSON(w, http.StatusOK, entries)
+	}))
+
 	mux.HandleFunc("GET /api/docker/logs", guard(func(w http.ResponseWriter, r *http.Request) {
 		name := r.URL.Query().Get("container")
 		tail, _ := strconv.Atoi(r.URL.Query().Get("tail"))
@@ -487,6 +686,32 @@ func main() {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"container": name, "lines": lines})
+	}))
+
+	mux.HandleFunc("POST /api/docker/action", guard(func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, 4096)
+		var body struct {
+			Container string `json:"container"`
+			Action    string `json:"action"`
+			Password  string `json:"password"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid payload"})
+			return
+		}
+		if body.Action == "stop" || body.Action == "restart" {
+			if status, err := security.VerifyPassword(r, body.Password); err != nil {
+				writeJSON(w, status, map[string]string{"error": err.Error()})
+				return
+			}
+		}
+		if err := collector.DockerAction(body.Container, body.Action); err != nil {
+			security.RecordAudit(r, "docker_"+body.Action, "fail", body.Container+": "+err.Error())
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		security.RecordAudit(r, "docker_"+body.Action, "ok", body.Container)
+		writeJSON(w, http.StatusOK, map[string]string{"status": body.Action})
 	}))
 
 	mux.HandleFunc("POST /api/docker/restart", guard(func(w http.ResponseWriter, r *http.Request) {
@@ -508,17 +733,17 @@ func main() {
 		r.Body = http.MaxBytesReader(w, r.Body, 16384)
 		var links []QuickLink
 		if err := json.NewDecoder(r.Body).Decode(&links); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "payload tidak valid"})
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid payload"})
 			return
 		}
 		for _, l := range links {
 			if !isSafeHTTPURL(l.URL) {
-				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "URL harus http:// atau https://"})
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "URL must start with http:// or https://"})
 				return
 			}
 		}
 		_ = collector.SaveQuickLinks(links)
-		security.RecordAudit(r, "links_update", "ok", strconv.Itoa(len(links))+" link")
+		security.RecordAudit(r, "links_update", "ok", strconv.Itoa(len(links))+" links")
 		writeJSON(w, http.StatusOK, links)
 	}))
 
@@ -553,7 +778,7 @@ func main() {
 	}
 
 	go func() {
-		log.Printf("b860h-panel listening on %s (auth: %v, data: %s)", cfg.ListenAddr, security.Enabled(), cfg.DataDir)
+		log.Printf("lantern %s listening on %s (auth: %v, data: %s)", AppVersion, cfg.ListenAddr, security.Enabled(), cfg.DataDir)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("server error: %v", err)
 		}

@@ -8,6 +8,7 @@ import (
 	"flag"
 	"io/fs"
 	"log"
+	"mime"
 	"net/http"
 	"os"
 	"os/signal"
@@ -87,6 +88,7 @@ func main() {
 	panelPassword := envOr("PANEL_PASSWORD", cfg.PanelToken)
 	cookieSecure := envOr("PANEL_COOKIE_SECURE", "0") == "1"
 	security := NewSecurityManager(panelPassword, filepath.Join(dataDir, "audit.json"), cookieSecure)
+	security.SetTrustedProxies(envCSV("PANEL_TRUSTED_PROXIES"))
 	collector := NewCollector(cfg)
 	nodeStore := NewNodeStore(dataDir)
 	notifier := NewNotifier(cfg, collector, nodeStore)
@@ -98,7 +100,7 @@ func main() {
 
 	guard := func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			if r.Method != http.MethodGet && r.Method != http.MethodHead && !isSameOrigin(r) {
+			if r.Method != http.MethodGet && r.Method != http.MethodHead && !security.isSameOrigin(r) {
 				security.RecordAudit(r, "csrf_blocked", "warn", r.Method+" "+r.URL.Path)
 				writeJSON(w, http.StatusForbidden, map[string]string{"error": "origin not allowed"})
 				return
@@ -120,7 +122,7 @@ func main() {
 	})
 
 	mux.HandleFunc("POST /api/auth/login", func(w http.ResponseWriter, r *http.Request) {
-		if !isSameOrigin(r) {
+		if !security.isSameOrigin(r) {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "origin not allowed"})
 			return
 		}
@@ -141,7 +143,7 @@ func main() {
 	})
 
 	mux.HandleFunc("POST /api/auth/logout", func(w http.ResponseWriter, r *http.Request) {
-		if !isSameOrigin(r) {
+		if !security.isSameOrigin(r) {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "origin not allowed"})
 			return
 		}
@@ -203,7 +205,7 @@ func main() {
 
 	// Agent ingest endpoint (per-node Bearer token, rate-limited per IP)
 	mux.HandleFunc("POST /api/agents/report", func(w http.ResponseWriter, r *http.Request) {
-		if !security.AllowAgentReport(clientIP(r)) {
+		if !security.AllowAgentReport(security.ClientIP(r)) {
 			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "rate limit exceeded"})
 			return
 		}
@@ -430,6 +432,17 @@ func main() {
 	}))
 
 	mux.HandleFunc("POST /api/smart/abort", guard(func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, 4096)
+		var body struct {
+			Password string `json:"password"`
+		}
+		if r.Body != nil {
+			_ = json.NewDecoder(r.Body).Decode(&body)
+		}
+		if status, err := security.VerifyPassword(r, body.Password); err != nil {
+			writeJSON(w, status, map[string]string{"error": err.Error()})
+			return
+		}
 		if err := collector.AbortSmartTest(); err != nil {
 			security.RecordAudit(r, "smart_test_abort", "fail", err.Error())
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -449,9 +462,14 @@ func main() {
 			OnCalendar     string `json:"on_calendar"`
 			DailyKeepDays  int    `json:"daily_keep_days"`
 			WeeklyKeepDays int    `json:"weekly_keep_days"`
+			Password       string `json:"password"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid payload"})
+			return
+		}
+		if status, err := security.VerifyPassword(r, body.Password); err != nil {
+			writeJSON(w, status, map[string]string{"error": err.Error()})
 			return
 		}
 		if err := collector.UpdateBackupConfig(body.OnCalendar, body.DailyKeepDays, body.WeeklyKeepDays); err != nil {
@@ -519,18 +537,23 @@ func main() {
 			return
 		}
 		full := filepath.Join(cfg.BackupRoot, tier, name)
-		if !isContainedPath(cfg.BackupRoot, full) {
+		realTarget, err := isRegularContainedFile(cfg.BackupRoot, full)
+		if err != nil {
+			if os.IsNotExist(err) {
+				http.Error(w, "file not found", http.StatusNotFound)
+				return
+			}
 			http.Error(w, "forbidden path", http.StatusForbidden)
 			return
 		}
-		if _, err := os.Stat(full); err != nil {
-			http.Error(w, "file not found", http.StatusNotFound)
-			return
-		}
 		security.RecordAudit(r, "backup_download", "ok", tier+"/"+name)
-		w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
+		cd := mime.FormatMediaType("attachment", map[string]string{"filename": name})
+		if cd == "" {
+			cd = "attachment"
+		}
+		w.Header().Set("Content-Disposition", cd)
 		w.Header().Set("Content-Type", "application/zstd")
-		http.ServeFile(w, r, full)
+		http.ServeFile(w, r, realTarget)
 	}))
 
 	mux.HandleFunc("GET /api/backups/logs/export", guard(func(w http.ResponseWriter, r *http.Request) {
@@ -573,7 +596,7 @@ func main() {
 			cw := csv.NewWriter(w)
 			_ = cw.Write([]string{"time", "type", "status", "message"})
 			for _, e := range entries {
-				_ = cw.Write([]string{e.Time, e.Type, e.Status, e.Message})
+				_ = cw.Write([]string{csvSafe(e.Time), csvSafe(e.Type), csvSafe(e.Status), csvSafe(e.Message)})
 			}
 			cw.Flush()
 			return
@@ -668,7 +691,7 @@ func main() {
 			cw := csv.NewWriter(w)
 			_ = cw.Write([]string{"time", "action", "status", "ip", "details"})
 			for _, e := range entries {
-				_ = cw.Write([]string{e.Time, e.Action, e.Status, e.IP, e.Details})
+				_ = cw.Write([]string{csvSafe(e.Time), csvSafe(e.Action), csvSafe(e.Status), csvSafe(e.IP), csvSafe(e.Details)})
 			}
 			cw.Flush()
 			return
@@ -712,17 +735,6 @@ func main() {
 		}
 		security.RecordAudit(r, "docker_"+body.Action, "ok", body.Container)
 		writeJSON(w, http.StatusOK, map[string]string{"status": body.Action})
-	}))
-
-	mux.HandleFunc("POST /api/docker/restart", guard(func(w http.ResponseWriter, r *http.Request) {
-		name := r.URL.Query().Get("container")
-		if err := collector.RestartDocker(name); err != nil {
-			security.RecordAudit(r, "docker_restart", "fail", name+": "+err.Error())
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-			return
-		}
-		security.RecordAudit(r, "docker_restart", "ok", name)
-		writeJSON(w, http.StatusOK, map[string]string{"status": "restarted"})
 	}))
 
 	mux.HandleFunc("GET /api/links", guard(func(w http.ResponseWriter, r *http.Request) {

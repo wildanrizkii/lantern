@@ -84,6 +84,7 @@ export function BackupsTab({
   const [onCalendar, setOnCalendar] = useState(backups.on_calendar || "*-*-* 00,12,18:00:00");
   const [dailyKeep, setDailyKeep] = useState(backups.daily_keep_days || 30);
   const [weeklyKeep, setWeeklyKeep] = useState(backups.weekly_keep_days || 84);
+  const [configPw, setConfigPw] = useState("");
   const [saving, setSaving] = useState(false);
   const [sendingTest, setSendingTest] = useState(false);
   const [verifyingKey, setVerifyingKey] = useState<string | null>(null);
@@ -151,11 +152,13 @@ export function BackupsTab({
           on_calendar: onCalendar,
           daily_keep_days: Number(dailyKeep),
           weekly_keep_days: Number(weeklyKeep),
+          password: configPw,
         }),
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(body.error || "Failed to save configuration");
       toast.success("Backup schedule and retention updated.");
+      setConfigPw("");
       setShowConfig(false);
       onConfigSaved();
     } catch (err) {
@@ -342,11 +345,30 @@ export function BackupsTab({
               />
             </label>
           </div>
+          {authEnabled && (
+            <label className="block max-w-xs text-xs">
+              <span className="mb-1 block text-[var(--fg-muted)]">Confirm Password / PIN</span>
+              <Input
+                type="password"
+                value={configPw}
+                onChange={(e) => setConfigPw(e.target.value)}
+                placeholder="Enter password / PIN"
+                required
+              />
+            </label>
+          )}
           <div className="flex justify-end gap-2">
-            <Button variant="secondary" size="sm" onClick={() => setShowConfig(false)}>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                setConfigPw("");
+                setShowConfig(false);
+              }}
+            >
               Cancel
             </Button>
-            <Button type="submit" variant="primary" size="sm" disabled={saving}>
+            <Button type="submit" variant="primary" size="sm" disabled={saving || (authEnabled && !configPw)}>
               {saving ? "Saving..." : "Save & Apply"}
             </Button>
           </div>

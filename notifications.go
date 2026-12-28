@@ -8,10 +8,16 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
 	"time"
+)
+
+var (
+	telegramBotTokenRe = regexp.MustCompile(`^\d+:[A-Za-z0-9_-]{20,}$`)
+	telegramChatIDRe   = regexp.MustCompile(`^(-?\d+|@[A-Za-z0-9_]{5,})$`)
 )
 
 type NotificationSettings struct {
@@ -244,11 +250,11 @@ func (n *Notifier) GetTelegramConfig() TelegramConfigStatus {
 func (n *Notifier) SaveTelegramConfig(botToken, chatID string) error {
 	botToken = strings.TrimSpace(botToken)
 	chatID = strings.TrimSpace(chatID)
-	if botToken == "" || chatID == "" {
-		return fmt.Errorf("bot token and chat ID are required")
+	if !telegramBotTokenRe.MatchString(botToken) {
+		return fmt.Errorf("invalid Telegram bot token format")
 	}
-	if strings.ContainsAny(botToken, "\r\n ") || strings.ContainsAny(chatID, "\r\n ") {
-		return fmt.Errorf("bot token and chat ID must not contain whitespace")
+	if !telegramChatIDRe.MatchString(chatID) {
+		return fmt.Errorf("invalid Telegram chat ID format")
 	}
 	if err := os.MkdirAll(filepath.Dir(n.telegramPath), 0o755); err != nil {
 		return err
@@ -267,10 +273,12 @@ func (n *Notifier) SaveTelegramConfig(botToken, chatID string) error {
 
 	if runtime.GOOS == "linux" {
 		if _, err := os.Stat(n.cfg.EnvFile); err == nil {
-			_ = updateKeyValueFile(n.cfg.EnvFile, map[string]string{
+			if err := updateKeyValueFile(n.cfg.EnvFile, map[string]string{
 				"TG_BOT_TOKEN": botToken,
 				"TG_CHAT_ID":   chatID,
-			})
+			}); err != nil {
+				return fmt.Errorf("saved UI config, but failed to sync %s: %w", n.cfg.EnvFile, err)
+			}
 		}
 	}
 	return nil

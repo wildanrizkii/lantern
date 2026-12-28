@@ -28,6 +28,7 @@ const (
 	pbkdf2KeyLen       = 32
 	kdfPBKDF2SHA256    = "pbkdf2-sha256"
 	agentRateMaxPerMin = 120
+	maxRateLimitKeys   = 2048
 )
 
 type AuditEntry struct {
@@ -52,6 +53,7 @@ type SecurityManager struct {
 	passwordSalt    []byte
 	passwordHash    [32]byte
 	cookieSecure    bool
+	trustedProxies  []net.IPNet
 	auditPath       string
 	authConfigPath  string
 	sessionsPath    string
@@ -61,6 +63,70 @@ type SecurityManager struct {
 	failures      map[string][]time.Time
 	agentRequests map[string][]time.Time
 	audit         []AuditEntry
+}
+
+func (sm *SecurityManager) SetTrustedProxies(entries []string) {
+	var parsed []net.IPNet
+	for _, raw := range entries {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		if strings.Contains(raw, "/") {
+			if _, ipNet, err := net.ParseCIDR(raw); err == nil {
+				parsed = append(parsed, *ipNet)
+			}
+			continue
+		}
+		if ip := net.ParseIP(raw); ip != nil {
+			bits := 32
+			if ip.To4() == nil {
+				bits = 128
+			}
+			parsed = append(parsed, net.IPNet{IP: ip, Mask: net.CIDRMask(bits, bits)})
+		}
+	}
+	sm.mu.Lock()
+	sm.trustedProxies = parsed
+	sm.mu.Unlock()
+}
+
+func isTrustedProxyIP(trusted []net.IPNet, raw string) bool {
+	if len(trusted) == 0 {
+		return false
+	}
+	ip := net.ParseIP(strings.TrimSpace(raw))
+	if ip == nil {
+		return false
+	}
+	for _, n := range trusted {
+		if n.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+func pruneRateLimitMapLocked(m map[string][]time.Time, cutoff time.Time) {
+	for k, ts := range m {
+		var keep []time.Time
+		for _, t := range ts {
+			if t.After(cutoff) {
+				keep = append(keep, t)
+			}
+		}
+		if len(keep) == 0 {
+			delete(m, k)
+		} else {
+			m[k] = keep
+		}
+	}
+	for len(m) > maxRateLimitKeys {
+		for k := range m {
+			delete(m, k)
+			break
+		}
+	}
 }
 
 func NewSecurityManager(password, auditPath string, cookieSecure bool) *SecurityManager {
@@ -211,6 +277,9 @@ func (sm *SecurityManager) AllowAgentReport(key string) bool {
 	cutoff := now.Add(-time.Minute)
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
+	if len(sm.agentRequests) >= maxRateLimitKeys/2 {
+		pruneRateLimitMapLocked(sm.agentRequests, cutoff)
+	}
 	var recent []time.Time
 	for _, t := range sm.agentRequests[key] {
 		if t.After(cutoff) {
@@ -220,6 +289,12 @@ func (sm *SecurityManager) AllowAgentReport(key string) bool {
 	if len(recent) >= agentRateMaxPerMin {
 		sm.agentRequests[key] = recent
 		return false
+	}
+	if _, exists := sm.agentRequests[key]; !exists && len(sm.agentRequests) >= maxRateLimitKeys {
+		pruneRateLimitMapLocked(sm.agentRequests, cutoff)
+		if len(sm.agentRequests) >= maxRateLimitKeys {
+			return false
+		}
 	}
 	sm.agentRequests[key] = append(recent, now)
 	return true
@@ -300,6 +375,8 @@ func (sm *SecurityManager) ChangePassword(w http.ResponseWriter, r *http.Request
 		sm.mu.Unlock()
 		return http.StatusInternalServerError, fmt.Errorf("failed to persist auth settings")
 	}
+	// Revoke all previous sessions so stolen cookies cannot survive a password change.
+	sm.sessions = make(map[string]time.Time)
 	_ = sm.issueSessionLocked(w, r)
 	sm.mu.Unlock()
 	sm.RecordAudit(r, "password_change", "ok", "Password/PIN updated")
@@ -348,6 +425,7 @@ func (sm *SecurityManager) SetAuthEnabled(w http.ResponseWriter, r *http.Request
 		sm.mu.Unlock()
 		return http.StatusInternalServerError, fmt.Errorf("failed to persist auth settings")
 	}
+	sm.sessions = make(map[string]time.Time)
 	_ = sm.issueSessionLocked(w, r)
 	sm.mu.Unlock()
 	sm.RecordAudit(r, "auth_enabled", "ok", "Password/PIN protection enabled")
@@ -381,7 +459,7 @@ func (sm *SecurityManager) saveAuditLocked() {
 }
 
 func (sm *SecurityManager) RecordAudit(r *http.Request, action, status, details string) {
-	ip := clientIP(r)
+	ip := sm.ClientIP(r)
 	entry := AuditEntry{
 		Time:    time.Now().Format("2006-01-02 15:04:05"),
 		Action:  action,
@@ -476,13 +554,31 @@ func (sm *SecurityManager) IsAuthenticated(r *http.Request) bool {
 	return true
 }
 
+func (sm *SecurityManager) recordFailureLocked(ip string) {
+	cutoff := time.Now().Add(-lockoutWindow)
+	if len(sm.failures) >= maxRateLimitKeys/2 {
+		pruneRateLimitMapLocked(sm.failures, cutoff)
+	}
+	if _, exists := sm.failures[ip]; !exists && len(sm.failures) >= maxRateLimitKeys {
+		pruneRateLimitMapLocked(sm.failures, cutoff)
+	}
+	sm.failures[ip] = append(sm.failures[ip], time.Now())
+}
+
 func (sm *SecurityManager) isRateLimitedLocked(ip string) bool {
 	cutoff := time.Now().Add(-lockoutWindow)
+	if len(sm.failures) >= maxRateLimitKeys/2 {
+		pruneRateLimitMapLocked(sm.failures, cutoff)
+	}
 	var recent []time.Time
 	for _, t := range sm.failures[ip] {
 		if t.After(cutoff) {
 			recent = append(recent, t)
 		}
+	}
+	if len(recent) == 0 {
+		delete(sm.failures, ip)
+		return false
 	}
 	sm.failures[ip] = recent
 	return len(recent) >= maxLoginFailures
@@ -492,7 +588,7 @@ func (sm *SecurityManager) Login(w http.ResponseWriter, r *http.Request, passwor
 	if !sm.passwordEnabled {
 		return http.StatusOK, nil
 	}
-	ip := clientIP(r)
+	ip := sm.ClientIP(r)
 	sm.mu.Lock()
 	enabled := sm.passwordEnabled
 	kdf := sm.passwordKDF
@@ -511,7 +607,7 @@ func (sm *SecurityManager) Login(w http.ResponseWriter, r *http.Request, passwor
 
 	if !sm.verifyCandidate(salt, hash, kdf, password) {
 		sm.mu.Lock()
-		sm.failures[ip] = append(sm.failures[ip], time.Now())
+		sm.recordFailureLocked(ip)
 		sm.mu.Unlock()
 		sm.RecordAudit(r, "login_fail", "fail", "Invalid password/PIN")
 		return http.StatusUnauthorized, fmt.Errorf("invalid password or PIN")
@@ -533,7 +629,7 @@ func (sm *SecurityManager) VerifyPassword(r *http.Request, password string) (int
 	if !sm.passwordEnabled {
 		return http.StatusOK, nil
 	}
-	ip := clientIP(r)
+	ip := sm.ClientIP(r)
 	sm.mu.Lock()
 	enabled := sm.passwordEnabled
 	kdf := sm.passwordKDF
@@ -555,7 +651,7 @@ func (sm *SecurityManager) VerifyPassword(r *http.Request, password string) (int
 	}
 	if !sm.verifyCandidate(salt, hash, kdf, password) {
 		sm.mu.Lock()
-		sm.failures[ip] = append(sm.failures[ip], time.Now())
+		sm.recordFailureLocked(ip)
 		sm.mu.Unlock()
 		sm.RecordAudit(r, "reauth_fail", "fail", "Invalid password/PIN on "+r.URL.Path)
 		return http.StatusUnauthorized, fmt.Errorf("invalid password or PIN")
@@ -580,6 +676,7 @@ func (sm *SecurityManager) Logout(w http.ResponseWriter, r *http.Request) {
 		Path:     "/",
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
+		Secure:   sm.cookieSecure || r.TLS != nil,
 		MaxAge:   -1,
 	})
 	if sm.passwordEnabled {
@@ -587,7 +684,14 @@ func (sm *SecurityManager) Logout(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func isSameOrigin(r *http.Request) bool {
+func (sm *SecurityManager) isSameOrigin(r *http.Request) bool {
+	return isSameOriginCheck(r, sm.cookieSecure)
+}
+
+func isSameOriginCheck(r *http.Request, requireHTTPS bool) bool {
+	if strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "cross-site") {
+		return false
+	}
 	origin := r.Header.Get("Origin")
 	if origin == "" {
 		return true
@@ -596,7 +700,14 @@ func isSameOrigin(r *http.Request) bool {
 	if err != nil {
 		return false
 	}
+	if (requireHTTPS || r.TLS != nil) && !strings.EqualFold(u.Scheme, "https") {
+		return false
+	}
 	return strings.EqualFold(u.Host, r.Host)
+}
+
+func isSameOrigin(r *http.Request) bool {
+	return isSameOriginCheck(r, false)
 }
 
 func isSafeHTTPURL(raw string) bool {
@@ -623,11 +734,73 @@ func isContainedPath(baseDir, target string) bool {
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-func clientIP(r *http.Request) string {
-	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-		parts := strings.Split(xff, ",")
-		return strings.TrimSpace(parts[0])
+func isRegularContainedFile(baseDir, target string) (string, error) {
+	if !isContainedPath(baseDir, target) {
+		return "", fmt.Errorf("forbidden path")
 	}
+	info, err := os.Lstat(target)
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("target is not a regular file")
+	}
+	realBase, err := filepath.EvalSymlinks(baseDir)
+	if err != nil {
+		return "", err
+	}
+	realTarget, err := filepath.EvalSymlinks(target)
+	if err != nil {
+		return "", err
+	}
+	if !isContainedPath(realBase, realTarget) {
+		return "", fmt.Errorf("forbidden path")
+	}
+	return realTarget, nil
+}
+
+func csvSafe(s string) string {
+	if s == "" {
+		return s
+	}
+	switch s[0] {
+	case '=', '+', '-', '@', '\t', '\r':
+		return "'" + s
+	}
+	return s
+}
+
+func (sm *SecurityManager) ClientIP(r *http.Request) string {
+	remoteHost, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		remoteHost = r.RemoteAddr
+	}
+	sm.mu.Lock()
+	trusted := sm.trustedProxies
+	sm.mu.Unlock()
+	if isTrustedProxyIP(trusted, remoteHost) {
+		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+			parts := strings.Split(xff, ",")
+			var lastValid string
+			for i := len(parts) - 1; i >= 0; i-- {
+				cand := strings.TrimSpace(parts[i])
+				if net.ParseIP(cand) == nil {
+					continue
+				}
+				lastValid = cand
+				if !isTrustedProxyIP(trusted, cand) {
+					return cand
+				}
+			}
+			if lastValid != "" {
+				return lastValid
+			}
+		}
+	}
+	return remoteHost
+}
+
+func clientIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err == nil {
 		return host

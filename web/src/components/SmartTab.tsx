@@ -36,7 +36,7 @@ interface Props {
 }
 
 export function SmartTab({ smart, isFetching, authEnabled, onRefresh }: Props) {
-  const [confirmKind, setConfirmKind] = useState<"short" | "long" | null>(null);
+  const [confirmKind, setConfirmKind] = useState<"short" | "long" | "abort" | null>(null);
   const [pin, setPin] = useState("");
   const [showPin, setShowPin] = useState(false);
   const [pinError, setPinError] = useState("");
@@ -95,12 +95,28 @@ export function SmartTab({ smart, isFetching, authEnabled, onRefresh }: Props) {
   };
 
   const abortTest = async () => {
+    if (authEnabled && !pin.trim()) {
+      setPinError("Please enter your password or PIN to continue.");
+      return;
+    }
+    setPinError("");
     setRunningAction(true);
     try {
-      const res = await fetch("/api/smart/abort", { method: "POST" });
+      const res = await fetch("/api/smart/abort", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: pin }),
+      });
       const body = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(body.error || "Failed to abort self-test");
+      if (!res.ok) {
+        if (res.status === 401 || res.status === 429) {
+          setPinError(body.error || "Invalid password or PIN.");
+          return;
+        }
+        throw new Error(body.error || "Failed to abort self-test");
+      }
       toast.success("SMART self-test aborted.");
+      closeDialog();
       onRefresh();
     } catch (err) {
       toast.error((err as Error).message);
@@ -144,7 +160,7 @@ export function SmartTab({ smart, isFetching, authEnabled, onRefresh }: Props) {
 
         <div className="flex flex-wrap items-center gap-2">
           {activeTest ? (
-            <Button variant="danger" onClick={abortTest} disabled={runningAction} className="border border-rose-500/40">
+            <Button variant="danger" onClick={() => setConfirmKind("abort")} disabled={runningAction} className="border border-rose-500/40">
               <Square aria-hidden="true" className="h-3.5 w-3.5" />
               Abort Test
             </Button>
@@ -323,18 +339,28 @@ export function SmartTab({ smart, isFetching, authEnabled, onRefresh }: Props) {
       <Dialog open={confirmKind !== null} onOpenChange={(open) => !open && closeDialog()}>
         <DialogContent
           title={
-            confirmKind === "long" ? "Start Extended (Long) SMART Test?" : "Start Short SMART Test?"
+            confirmKind === "abort"
+              ? "Abort active SMART self-test?"
+              : confirmKind === "long"
+              ? "Start Extended (Long) SMART Test?"
+              : "Start Short SMART Test?"
           }
           className="max-w-md"
         >
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              if (confirmKind) startTest(confirmKind);
+              if (confirmKind === "abort") abortTest();
+              else if (confirmKind) startTest(confirmKind);
             }}
             className="space-y-4 p-4 text-sm text-[var(--fg-muted)]"
           >
-            {confirmKind === "long" ? (
+            {confirmKind === "abort" ? (
+              <p>
+                Stops the currently running SMART self-test on{" "}
+                <code className="font-mono text-[var(--fg)]">{smart.device}</code>.
+              </p>
+            ) : confirmKind === "long" ? (
               <p>
                 Scans the entire surface of <code className="font-mono text-[var(--fg)]">{smart.device}</code>.
                 Estimated duration is about <strong>103 minutes</strong>. Best run when backups are not active.
@@ -387,11 +413,17 @@ export function SmartTab({ smart, isFetching, authEnabled, onRefresh }: Props) {
               </Button>
               <Button
                 type="submit"
-                variant="primary"
+                variant={confirmKind === "abort" ? "danger" : "primary"}
                 size="sm"
                 disabled={runningAction || (authEnabled && !pin.trim())}
               >
-                {runningAction ? "Starting..." : "Confirm & Start"}
+                {runningAction
+                  ? confirmKind === "abort"
+                    ? "Aborting..."
+                    : "Starting..."
+                  : confirmKind === "abort"
+                  ? "Confirm & Abort"
+                  : "Confirm & Start"}
               </Button>
             </div>
           </form>

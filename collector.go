@@ -306,9 +306,9 @@ type Collector struct {
 }
 
 var (
-	containerNameRe = regexp.MustCompile(`^[a-zA-Z0-9_.-]+$`)
-	serviceUnitRe   = regexp.MustCompile(`^[a-zA-Z0-9_.@-]+\.(service|timer)$`)
-	onCalendarRe    = regexp.MustCompile(`^([A-Za-z]{3}\s+)?[\d*,/-]+\s+[\d*,/-]+:[\d*,/-]+:[\d*,/-]+$`)
+	containerNameRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
+	serviceUnitRe   = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.@-]*\.(service|timer)$`)
+	onCalendarRe    = regexp.MustCompile(`^([A-Za-z]{3} +)?[\d*,/-]+ +[\d*,/-]+:[\d*,/-]+:[\d*,/-]+$`)
 )
 
 func NewCollector(cfg Config) *Collector {

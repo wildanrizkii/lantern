@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -262,14 +263,15 @@ func TestNotifierSettingsTelegramAndBackoff(t *testing.T) {
 		t.Fatalf("save settings failed: %v", err)
 	}
 
-	if err := n.SaveTelegramConfig("123456:ABCDEF-SECRET", "987654321"); err != nil {
+	validToken := "123456:ABCDEF-SECRET_TOKEN_0123456789"
+	if err := n.SaveTelegramConfig(validToken, "987654321"); err != nil {
 		t.Fatalf("save telegram config failed: %v", err)
 	}
 	status := n.GetTelegramConfig()
 	if !status.Configured || status.Source != "ui" {
 		t.Fatalf("unexpected telegram status: %+v", status)
 	}
-	if strings.Contains(status.TokenMasked, "ABCDEF-SECRET") {
+	if strings.Contains(status.TokenMasked, "ABCDEF-SECRET_TOKEN") {
 		t.Fatalf("token was not masked: %s", status.TokenMasked)
 	}
 
@@ -295,5 +297,168 @@ func TestNotifierSettingsTelegramAndBackoff(t *testing.T) {
 	}
 	if nextBackoff(10, 15*time.Second) != 60*time.Second {
 		t.Fatal("expected 60s max backoff")
+	}
+}
+
+func TestSecurityAuditRegressions(t *testing.T) {
+	// F-01: Untrusted clients cannot spoof X-Forwarded-For; trusted proxies can forward real client IP.
+	dir := t.TempDir()
+	sm := NewSecurityManager("secret-pass-123", filepath.Join(dir, "audit.json"), true)
+
+	spoofReq := httptest.NewRequest(http.MethodPost, "/api/auth/login", nil)
+	spoofReq.RemoteAddr = "192.168.1.50:4000"
+	spoofReq.Header.Set("X-Forwarded-For", "10.0.0.99")
+	if got := sm.ClientIP(spoofReq); got != "192.168.1.50" {
+		t.Fatalf("expected untrusted XFF to be ignored, got %s", got)
+	}
+
+	sm.SetTrustedProxies([]string{"127.0.0.1", "10.0.0.0/24"})
+	proxyReq := httptest.NewRequest(http.MethodPost, "/api/auth/login", nil)
+	proxyReq.RemoteAddr = "127.0.0.1:4000"
+	proxyReq.Header.Set("X-Forwarded-For", "1.2.3.4, 203.0.113.7, 10.0.0.5")
+	if got := sm.ClientIP(proxyReq); got != "203.0.113.7" {
+		t.Fatalf("expected rightmost untrusted IP from trusted proxy, got %s", got)
+	}
+
+	// F-03: Rate-limit maps stay bounded and prune expired keys.
+	for i := 0; i < maxRateLimitKeys+50; i++ {
+		sm.AllowAgentReport(fmt.Sprintf("198.51.100.%d-%d", i%250, i))
+	}
+	sm.mu.Lock()
+	if len(sm.agentRequests) > maxRateLimitKeys {
+		sm.mu.Unlock()
+		t.Fatalf("expected agentRequests map <= %d, got %d", maxRateLimitKeys, len(sm.agentRequests))
+	}
+	sm.mu.Unlock()
+
+	// F-04: Reject shell metacharacters in Telegram token & chat ID.
+	n := NewNotifier(Config{DataDir: dir, DBName: "adora_dev"}, NewCollector(Config{DataDir: dir}), NewNodeStore(dir))
+	for _, bad := range []struct{ tok, chat string }{
+		{"$(id)", "123456"},
+		{"123456:ABCDEF-SECRET_TOKEN_0123456789`id`", "123456"},
+		{"123456:ABCDEF-SECRET_TOKEN_0123456789", "123;reboot"},
+		{"123456:ABCDEF-SECRET_TOKEN_0123456789", "123\t$(id)"},
+		{"123456:ABCDEF-SECRET_TOKEN_0123456789", "-1001234567890\"$(id)"},
+	} {
+		if err := n.SaveTelegramConfig(bad.tok, bad.chat); err == nil {
+			t.Fatalf("expected SaveTelegramConfig(%q, %q) to fail", bad.tok, bad.chat)
+		}
+	}
+	if err := n.SaveTelegramConfig("123456:ABCDEF-SECRET_TOKEN_0123456789", "-1001234567890"); err != nil {
+		t.Fatalf("expected valid group chat ID to pass: %v", err)
+	}
+	if err := n.SaveTelegramConfig("123456:ABCDEF-SECRET_TOKEN_0123456789", "@my_alerts_channel"); err != nil {
+		t.Fatalf("expected valid channel handle to pass: %v", err)
+	}
+
+	// F-05: Changing password invalidates previously issued sessions.
+	loginRec := httptest.NewRecorder()
+	loginReq := httptest.NewRequest(http.MethodPost, "/api/auth/login", nil)
+	loginReq.RemoteAddr = "192.168.1.20:1234"
+	if status, err := sm.Login(loginRec, loginReq, "secret-pass-123"); err != nil || status != http.StatusOK {
+		t.Fatalf("login failed: status=%d err=%v", status, err)
+	}
+	oldCookie := loginRec.Result().Cookies()[0]
+	pwRec := httptest.NewRecorder()
+	pwReq := httptest.NewRequest(http.MethodPost, "/api/auth/password", nil)
+	pwReq.RemoteAddr = "192.168.1.20:1234"
+	if status, err := sm.ChangePassword(pwRec, pwReq, "secret-pass-123", "new-strong-pass-456"); err != nil || status != http.StatusOK {
+		t.Fatalf("change password failed: status=%d err=%v", status, err)
+	}
+	newCookie := pwRec.Result().Cookies()[0]
+	checkOld := httptest.NewRequest(http.MethodGet, "/api/overview", nil)
+	checkOld.AddCookie(oldCookie)
+	if sm.IsAuthenticated(checkOld) {
+		t.Fatal("expected old session to be revoked after password change")
+	}
+	checkNew := httptest.NewRequest(http.MethodGet, "/api/overview", nil)
+	checkNew.AddCookie(newCookie)
+	if !sm.IsAuthenticated(checkNew) {
+		t.Fatal("expected new session to stay valid after password change")
+	}
+
+	// F-11: Logout clears cookie with Secure flag when cookieSecure is enabled.
+	outRec := httptest.NewRecorder()
+	sm.Logout(outRec, checkNew)
+	if !outRec.Result().Cookies()[0].Secure {
+		t.Fatal("expected Secure flag on logout cookie when cookieSecure=true")
+	}
+
+	// F-06: isRegularContainedFile rejects symlinks pointing outside baseDir and accepts regular files inside.
+	baseDir := filepath.Join(dir, "backups")
+	dailyDir := filepath.Join(baseDir, "daily")
+	if err := os.MkdirAll(dailyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	goodFile := filepath.Join(dailyDir, "ok.sql.zst")
+	if err := os.WriteFile(goodFile, []byte("zst"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := isRegularContainedFile(baseDir, goodFile); err != nil {
+		t.Fatalf("expected regular contained file to pass: %v", err)
+	}
+	outsideFile := filepath.Join(dir, "secret.txt")
+	if err := os.WriteFile(outsideFile, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	linkFile := filepath.Join(dailyDir, "escape.sql.zst")
+	if err := os.Symlink(outsideFile, linkFile); err == nil {
+		if _, err := isRegularContainedFile(baseDir, linkFile); err == nil {
+			t.Fatal("expected symlink escaping backup root to be rejected")
+		}
+	}
+
+	// F-08 & F-11: Regexes reject leading dashes and newlines.
+	if containerNameRe.MatchString("-f") || !containerNameRe.MatchString("uptime-kuma") {
+		t.Fatal("containerNameRe did not enforce safe leading char")
+	}
+	if serviceUnitRe.MatchString("-bad.service") || !serviceUnitRe.MatchString("backup-vps-pg.timer") {
+		t.Fatal("serviceUnitRe did not enforce safe leading char")
+	}
+	if onCalendarRe.MatchString("Mon\n*-*-* 02:00:00") || !onCalendarRe.MatchString("Mon *-*-* 02:00:00") {
+		t.Fatal("onCalendarRe should reject newlines and allow literal spaces")
+	}
+
+	// F-09: csvSafe neutralizes formula prefixes.
+	for _, bad := range []string{"=CMD()", "+1+1", "-2+3", "@SUM(A1)", "\t=1", "\r=1"} {
+		if got := csvSafe(bad); !strings.HasPrefix(got, "'") {
+			t.Fatalf("expected csvSafe(%q) to be prefixed with quote, got %q", bad, got)
+		}
+	}
+	if got := csvSafe("normal value"); got != "normal value" {
+		t.Fatalf("unexpected csvSafe result for safe text: %q", got)
+	}
+
+	// F-10: isSameOriginCheck rejects cross-site Sec-Fetch-Site and http origin on https mode.
+	crossFetch := httptest.NewRequest(http.MethodPost, "https://panel.local/api/backups/run", nil)
+	crossFetch.Header.Set("Sec-Fetch-Site", "cross-site")
+	if isSameOriginCheck(crossFetch, true) {
+		t.Fatal("expected Sec-Fetch-Site: cross-site to be rejected")
+	}
+	downgrade := httptest.NewRequest(http.MethodPost, "https://panel.local/api/backups/run", nil)
+	downgrade.Header.Set("Origin", "http://panel.local")
+	if isSameOriginCheck(downgrade, true) {
+		t.Fatal("expected http origin downgrade on https mode to be rejected")
+	}
+	httpsOK := httptest.NewRequest(http.MethodPost, "https://panel.local/api/backups/run", nil)
+	httpsOK.Header.Set("Origin", "https://panel.local")
+	if !isSameOriginCheck(httpsOK, true) {
+		t.Fatal("expected matching https origin to pass")
+	}
+
+	// F-11: updateKeyValueFile updates atomically and preserves file.
+	envFile := filepath.Join(dir, "test.env")
+	if err := os.WriteFile(envFile, []byte("A=1\nB=2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := updateKeyValueFile(envFile, map[string]string{"B": "3", "C": "4"}); err != nil {
+		t.Fatalf("updateKeyValueFile failed: %v", err)
+	}
+	rawEnv, err := os.ReadFile(envFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(rawEnv) != "A=1\nB=3\nC=4\n" {
+		t.Fatalf("unexpected updated env file: %q", string(rawEnv))
 	}
 }

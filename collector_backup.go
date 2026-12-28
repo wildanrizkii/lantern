@@ -155,7 +155,10 @@ func updateKeyValueFile(path string, updates map[string]string) error {
 	if err != nil {
 		return err
 	}
-	lines := strings.Split(string(b), "\n")
+	lines := strings.Split(strings.TrimRight(string(b), "\n"), "\n")
+	if len(lines) == 1 && lines[0] == "" {
+		lines = nil
+	}
 	seen := make(map[string]bool)
 	for i, line := range lines {
 		for k, v := range updates {
@@ -170,7 +173,11 @@ func updateKeyValueFile(path string, updates map[string]string) error {
 			lines = append(lines, k+"="+v)
 		}
 	}
-	return os.WriteFile(path, []byte(strings.Join(lines, "\n")), 0o600)
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 func readOnCalendar(path string) string {
@@ -234,15 +241,16 @@ func (c *Collector) VerifyBackup(tier, name string) (bool, string) {
 		return true, "[DEMO] zstd integrity check OK — valid archive"
 	}
 	full := filepath.Join(c.cfg.BackupRoot, tier, base)
-	if !isContainedPath(c.cfg.BackupRoot, full) {
+	realTarget, err := isRegularContainedFile(c.cfg.BackupRoot, full)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, "file not found"
+		}
 		return false, "forbidden path"
-	}
-	if _, err := os.Stat(full); err != nil {
-		return false, "file not found"
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "zstd", "-t", full).CombinedOutput()
+	out, err := exec.CommandContext(ctx, "zstd", "-t", "--", realTarget).CombinedOutput()
 	if err != nil {
 		return false, fmt.Sprintf("FAILED: %s", strings.TrimSpace(string(out)))
 	}
@@ -264,13 +272,14 @@ func (c *Collector) DeleteBackup(tier, name string) error {
 		return nil
 	}
 	full := filepath.Join(c.cfg.BackupRoot, tier, base)
-	if !isContainedPath(c.cfg.BackupRoot, full) {
+	realTarget, err := isRegularContainedFile(c.cfg.BackupRoot, full)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return fmt.Errorf("file not found")
+		}
 		return fmt.Errorf("forbidden path")
 	}
-	if _, err := os.Stat(full); err != nil {
-		return fmt.Errorf("file not found")
-	}
-	return os.Remove(full)
+	return os.Remove(realTarget)
 }
 
 type PaginatedTelegramLogs struct {

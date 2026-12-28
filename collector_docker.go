@@ -144,7 +144,7 @@ func (c *Collector) RestartService(unit string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	if out, err := exec.CommandContext(ctx, "systemctl", "restart", unit).CombinedOutput(); err != nil {
+	if out, err := exec.CommandContext(ctx, "systemctl", "restart", "--", unit).CombinedOutput(); err != nil {
 		return fmt.Errorf("%s", strings.TrimSpace(string(out)))
 	}
 	c.mu.Lock()
@@ -238,7 +238,7 @@ func (c *Collector) GetDockerLogs(name string, tail int) ([]string, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "docker", "logs", "--tail", strconv.Itoa(tail), name).CombinedOutput()
+	out, err := exec.CommandContext(ctx, "docker", "logs", "--tail", strconv.Itoa(tail), "--", name).CombinedOutput()
 	if err != nil {
 		return nil, fmt.Errorf("%s: %s", err.Error(), strings.TrimSpace(string(out)))
 	}
@@ -264,7 +264,7 @@ func (c *Collector) DockerAction(name, action string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	if out, err := exec.CommandContext(ctx, "docker", action, name).CombinedOutput(); err != nil {
+	if out, err := exec.CommandContext(ctx, "docker", action, "--", name).CombinedOutput(); err != nil {
 		return fmt.Errorf("%s", strings.TrimSpace(string(out)))
 	}
 	c.mu.Lock()

@@ -411,7 +411,7 @@ export function SettingsTab({
                     type={showNew ? "text" : "password"}
                     value={newPw}
                     onChange={(e) => setNewPw(e.target.value)}
-                    placeholder="Min. 4 characters"
+                    placeholder="Recommend 12+ chars (min. 4)"
                     required
                     minLength={4}
                     className="pr-9"

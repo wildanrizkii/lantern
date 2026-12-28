@@ -231,26 +231,84 @@ func main() {
 		writeJSON(w, http.StatusOK, nodeStore.ListNodes(collector.GetOverview()))
 	}))
 
-	mux.HandleFunc("POST /api/nodes", guard(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /api/fleet", guard(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"nodes": nodeStore.ListFleet(collector.GetOverview()),
+		})
+	}))
+
+	mux.HandleFunc("GET /api/alerts", guard(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, notifier.GetAlertsReport())
+	}))
+
+	mux.HandleFunc("POST /api/alerts/ack", guard(func(w http.ResponseWriter, r *http.Request) {
 		r.Body = http.MaxBytesReader(w, r.Body, 4096)
 		var body struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
+			Key          string `json:"key"`
+			Acknowledged *bool  `json:"acknowledged"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid payload"})
 			return
 		}
-		rec, token, err := nodeStore.CreateNode(body.ID, body.Name)
+		ack := true
+		if body.Acknowledged != nil {
+			ack = *body.Acknowledged
+		}
+		if err := notifier.AcknowledgeAlert(body.Key, ack); err != nil {
+			security.RecordAudit(r, "alert_ack", "fail", body.Key+": "+err.Error())
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		state := "acknowledged"
+		if !ack {
+			state = "unacknowledged"
+		}
+		security.RecordAudit(r, "alert_ack", "ok", body.Key+" ("+state+")")
+		writeJSON(w, http.StatusOK, notifier.GetAlertsReport())
+	}))
+
+	mux.HandleFunc("POST /api/services/probe", guard(func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, 4096)
+		var body struct {
+			Kind   string `json:"kind"`
+			Target string `json:"target"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid payload"})
+			return
+		}
+		allowedIPs := nodeStore.KnownNodeIPs(collector.GetOverview())
+		res, err := collector.ProbeService(body.Kind, body.Target, allowedIPs)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+	}))
+
+	mux.HandleFunc("POST /api/nodes", guard(func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, 4096)
+		var body struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+			Role string `json:"role"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid payload"})
+			return
+		}
+		rec, token, err := nodeStore.CreateNodeWithRole(body.ID, body.Name, body.Role)
 		if err != nil {
 			security.RecordAudit(r, "node_create", "fail", err.Error())
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
-		security.RecordAudit(r, "node_create", "ok", "Created remote node "+rec.ID)
+		security.RecordAudit(r, "node_create", "ok", "Created remote node "+rec.ID+" ("+rec.Role+")")
 		writeJSON(w, http.StatusCreated, map[string]any{
 			"id":    rec.ID,
 			"name":  rec.Name,
+			"role":  rec.Role,
 			"token": token,
 		})
 	}))
@@ -259,19 +317,20 @@ func main() {
 		r.Body = http.MaxBytesReader(w, r.Body, 4096)
 		var body struct {
 			Name string `json:"name"`
+			Role string `json:"role"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid payload"})
 			return
 		}
-		rec, err := nodeStore.RenameNode(r.PathValue("id"), body.Name)
+		rec, err := nodeStore.UpdateNode(r.PathValue("id"), body.Name, body.Role)
 		if err != nil {
 			security.RecordAudit(r, "node_rename", "fail", err.Error())
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
 		security.RecordAudit(r, "node_rename", "ok", rec.ID+" -> "+rec.Name)
-		writeJSON(w, http.StatusOK, map[string]string{"id": rec.ID, "name": rec.Name})
+		writeJSON(w, http.StatusOK, map[string]string{"id": rec.ID, "name": rec.Name, "role": rec.Role})
 	}))
 
 	mux.HandleFunc("POST /api/nodes/{id}/rotate", guard(func(w http.ResponseWriter, r *http.Request) {

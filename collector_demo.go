@@ -27,6 +27,27 @@ func (c *Collector) seedDemoHistory() {
 	}
 }
 
+func (c *Collector) seedDemoHistory7d() {
+	now := time.Now()
+	c.history7d = make([]HistoryPoint, 0, history7dMaxPoints)
+	for i := history7dMaxPoints - 1; i >= 0; i-- {
+		t := now.Add(-time.Duration(i*30) * time.Minute)
+		wave := float64((i * 5) % 13)
+		c.history7d = append(c.history7d, HistoryPoint{
+			Time:          t.Format("02/01 15:04"),
+			TS:            t.Unix(),
+			CPUPercent:    round1(10.0 + wave*1.8),
+			MemPercent:    round1(33.0 + wave*0.7),
+			SoCTempC:      round1(46.5 + wave*0.45),
+			HDDTempC:      28 + (i % 4),
+			NetRxKBps:     round1(16.0 + wave*4.2),
+			NetTxKBps:     round1(7.0 + wave*2.1),
+			DiskReadKBps:  round1(4.0 + wave*5.5),
+			DiskWriteKBps: round1(20.0 + wave*12.0),
+		})
+	}
+}
+
 func (c *Collector) seedDemoSmartHistory() {
 	now := time.Now()
 	c.smartHistory = make([]SmartHistoryPoint, 0, 14)
@@ -101,23 +122,28 @@ func (c *Collector) demoOverview() SystemOverview {
 		Arch:         "arm64",
 		AgentVersion: AppVersion,
 		UptimeSec:    19440,
-		CPUPercent:   14.2,
-		CPUCores:     4,
-		CPUFreqMHz:   1200,
-		LoadAvg:      [3]float64{0.34, 0.28, 0.21},
-		SoCTempC:     48.5,
-		MemTotalB:    2048 * 1024 * 1024,
-		MemUsedB:     680 * 1024 * 1024,
-		SwapTotalB:   1945 * 1024 * 1024,
-		SwapUsedB:    42 * 1024 * 1024,
-		HDDMounted:   true,
-		HDDMountMode: "rw",
-		LazyInitRun:  false,
-		USBDriver:    "usb-storage",
-		NetRxBps:     28400,
-		NetTxBps:     11200,
-		DiskReadBps:  4200,
-		DiskWriteBps: 18500,
+		CPUPercent:    14.2,
+		CPUCores:      4,
+		CPUFreqMHz:    1200,
+		CPUPerCore:    []float64{16.4, 12.1, 15.8, 12.5},
+		CPUModel:      "Amlogic S905X (4x ARM Cortex-A53)",
+		LoadAvg:       [3]float64{0.34, 0.28, 0.21},
+		SoCTempC:      48.5,
+		MemTotalB:     2048 * 1024 * 1024,
+		MemUsedB:      680 * 1024 * 1024,
+		MemAvailB:     1368 * 1024 * 1024,
+		MemCachedB:    412 * 1024 * 1024,
+		SwapTotalB:    1945 * 1024 * 1024,
+		SwapUsedB:     42 * 1024 * 1024,
+		HDDMounted:    true,
+		HDDMountMode:  "rw",
+		LazyInitRun:   false,
+		USBDriver:     "usb-storage",
+		NetRxBps:      28400,
+		NetTxBps:      11200,
+		ActiveSockets: 64,
+		DiskReadBps:   4200,
+		DiskWriteBps:  18500,
 		NetworkInfo: NetworkInfo{
 			IPs: []NetworkIP{
 				{Iface: "eth0", IP: "192.168.1.50", Kind: "lan"},
@@ -135,8 +161,8 @@ func (c *Collector) demoOverview() SystemOverview {
 			LastEvents: []string{},
 		},
 		Disks: []DiskInfo{
-			{Label: "eMMC Root", MountPoint: "/", Device: "/dev/mmcblk2p2", TotalB: 6442450944, UsedB: 3650722201, FreeB: 2791728743, Percent: 56.7},
-			{Label: "HDD Storage", MountPoint: "/mnt/storage", Device: "/dev/sda1", TotalB: 491773788160, UsedB: 31457280, FreeB: 486405046272, Percent: 0.1},
+			{Label: "eMMC Root", MountPoint: "/", Device: "/dev/mmcblk2p2", FSType: "ext4", TotalB: 6442450944, UsedB: 3650722201, FreeB: 2791728743, Percent: 56.7},
+			{Label: "HDD Storage", MountPoint: "/mnt/storage", Device: "/dev/sda1", FSType: "ext4", TotalB: 491773788160, UsedB: 31457280, FreeB: 486405046272, Percent: 0.1},
 		},
 		Containers: containers,
 	}

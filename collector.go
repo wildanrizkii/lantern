@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -27,18 +28,23 @@ type SystemOverview struct {
 	Arch         string          `json:"arch"`
 	AgentVersion string          `json:"agent_version,omitempty"`
 	UptimeSec    uint64          `json:"uptime_sec"`
-	CPUPercent   float64         `json:"cpu_percent"`
-	CPUCores     int             `json:"cpu_cores"`
-	CPUFreqMHz   int             `json:"cpu_freq_mhz"`
-	LoadAvg      [3]float64      `json:"load_avg"`
-	SoCTempC     float64         `json:"soc_temp_c"`
-	MemTotalB    uint64          `json:"mem_total_b"`
-	MemUsedB     uint64          `json:"mem_used_b"`
-	SwapTotalB   uint64          `json:"swap_total_b"`
-	SwapUsedB    uint64          `json:"swap_used_b"`
-	Disks        []DiskInfo      `json:"disks"`
-	NetRxBps     float64         `json:"net_rx_bps"`
-	NetTxBps     float64         `json:"net_tx_bps"`
+	CPUPercent    float64         `json:"cpu_percent"`
+	CPUCores      int             `json:"cpu_cores"`
+	CPUFreqMHz    int             `json:"cpu_freq_mhz"`
+	CPUPerCore    []float64       `json:"cpu_per_core,omitempty"`
+	CPUModel      string          `json:"cpu_model,omitempty"`
+	LoadAvg       [3]float64      `json:"load_avg"`
+	SoCTempC      float64         `json:"soc_temp_c"`
+	MemTotalB     uint64          `json:"mem_total_b"`
+	MemUsedB      uint64          `json:"mem_used_b"`
+	MemAvailB     uint64          `json:"mem_avail_b,omitempty"`
+	MemCachedB    uint64          `json:"mem_cached_b,omitempty"`
+	SwapTotalB    uint64          `json:"swap_total_b"`
+	SwapUsedB     uint64          `json:"swap_used_b"`
+	Disks         []DiskInfo      `json:"disks"`
+	NetRxBps      float64         `json:"net_rx_bps"`
+	NetTxBps      float64         `json:"net_tx_bps"`
+	ActiveSockets int             `json:"active_sockets,omitempty"`
 	DiskReadBps  float64         `json:"disk_read_bps"`
 	DiskWriteBps float64         `json:"disk_write_bps"`
 	Containers   []ContainerInfo `json:"containers"`
@@ -97,6 +103,7 @@ type DiskInfo struct {
 	Label      string  `json:"label"`
 	MountPoint string  `json:"mount_point"`
 	Device     string  `json:"device"`
+	FSType     string  `json:"fs_type,omitempty"`
 	TotalB     uint64  `json:"total_b"`
 	UsedB      uint64  `json:"used_b"`
 	FreeB      uint64  `json:"free_b"`
@@ -229,6 +236,16 @@ type QuickLink struct {
 	URL   string `json:"url"`
 }
 
+type ProbeResult struct {
+	Target    string    `json:"target"`
+	Kind      string    `json:"kind"`
+	OK        bool      `json:"ok"`
+	State     string    `json:"state"`
+	LatencyMs int64     `json:"latency_ms"`
+	CheckedAt time.Time `json:"checked_at"`
+	Error     string    `json:"error,omitempty"`
+}
+
 type Config struct {
 	ListenAddr  string
 	DataDir     string
@@ -270,9 +287,12 @@ type Collector struct {
 
 	mu             sync.RWMutex
 	lastCPU        cpuSample
+	lastCoreCPU    []cpuSample
 	hasCPU         bool
 	lastCPUPct     float64
+	lastCorePct    []float64
 	lastCPUTS      time.Time
+	cpuModel       string
 	lastNet        netSample
 	hasNet         bool
 	lastNetRx      float64
@@ -282,6 +302,7 @@ type Collector struct {
 	lastDiskRead   float64
 	lastDiskWrite  float64
 	history        []HistoryPoint
+	history7d      []HistoryPoint
 	smartHistory   []SmartHistoryPoint
 	smartCache     SmartReport
 	smartExpiry    time.Time
@@ -314,6 +335,7 @@ var (
 func NewCollector(cfg Config) *Collector {
 	c := &Collector{
 		cfg:            cfg,
+		cpuModel:       readCPUModel(),
 		demoOnCalendar: "*-*-* 00,12,18:00:00",
 		demoDailyKeep:  cfg.DailyKeep,
 		demoWeeklyKeep: cfg.WeeklyKeep,
@@ -330,6 +352,10 @@ func (c *Collector) historyPath() string {
 	return filepath.Join(c.cfg.DataDir, "metrics-history.json")
 }
 
+func (c *Collector) history7dPath() string {
+	return filepath.Join(c.cfg.DataDir, "metrics-history-7d.json")
+}
+
 func (c *Collector) smartHistoryPath() string {
 	return filepath.Join(c.cfg.DataDir, "smart-history.json")
 }
@@ -343,20 +369,23 @@ func (c *Collector) servicesPath() string {
 }
 
 func (c *Collector) loadHistory() {
-	b, err := os.ReadFile(c.historyPath())
-	if err != nil {
-		if runtime.GOOS != "linux" {
-			c.seedDemoHistory()
+	if b, err := os.ReadFile(c.historyPath()); err == nil {
+		var pts []HistoryPoint
+		if err := json.Unmarshal(b, &pts); err == nil && len(pts) > 0 {
+			c.history = pts
 		}
-		return
 	}
-	var pts []HistoryPoint
-	if err := json.Unmarshal(b, &pts); err == nil && len(pts) > 0 {
-		c.history = pts
-		return
-	}
-	if runtime.GOOS != "linux" {
+	if len(c.history) == 0 && runtime.GOOS != "linux" {
 		c.seedDemoHistory()
+	}
+	if b, err := os.ReadFile(c.history7dPath()); err == nil {
+		var pts7d []HistoryPoint
+		if err := json.Unmarshal(b, &pts7d); err == nil && len(pts7d) > 0 {
+			c.history7d = pts7d
+		}
+	}
+	if len(c.history7d) == 0 && runtime.GOOS != "linux" {
+		c.seedDemoHistory7d()
 	}
 }
 
@@ -434,6 +463,12 @@ func (c *Collector) recordPoint() {
 	}
 	c.saveJSONFileLocked(c.historyPath(), c.history)
 
+	pt7d := pt
+	pt7d.Time = now.Format("02/01 15:04")
+	if c.appendHistory7dLocked(pt7d) {
+		c.saveJSONFileLocked(c.history7dPath(), c.history7d)
+	}
+
 	if sm.Error == "" && sm.Model != "" {
 		today := now.Format("02/01")
 		var lc, ss, ra, pd int64
@@ -470,9 +505,48 @@ func (c *Collector) recordPoint() {
 	c.mu.Unlock()
 }
 
+const (
+	history7dMaxPoints   = 336
+	history7dIntervalSec = 1800
+)
+
+func (c *Collector) appendHistory7dLocked(pt HistoryPoint) bool {
+	if n := len(c.history7d); n > 0 && pt.TS-c.history7d[n-1].TS < history7dIntervalSec {
+		return false
+	}
+	c.history7d = append(c.history7d, pt)
+	if len(c.history7d) > history7dMaxPoints {
+		c.history7d = c.history7d[len(c.history7d)-history7dMaxPoints:]
+	}
+	return true
+}
+
 func (c *Collector) GetHistory(rangeStr string) []HistoryPoint {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
+	if rangeStr == "7d" {
+		if len(c.history7d) >= 2 {
+			cutoff := time.Now().Add(-7 * 24 * time.Hour).Unix()
+			var out []HistoryPoint
+			for _, pt := range c.history7d {
+				if pt.TS >= cutoff {
+					out = append(out, pt)
+				}
+			}
+			if len(out) > 0 {
+				return out
+			}
+			out = make([]HistoryPoint, len(c.history7d))
+			copy(out, c.history7d)
+			return out
+		}
+		if len(c.history) == 0 {
+			return []HistoryPoint{}
+		}
+		out := make([]HistoryPoint, len(c.history))
+		copy(out, c.history)
+		return out
+	}
 	if len(c.history) == 0 {
 		return []HistoryPoint{}
 	}
@@ -504,67 +578,65 @@ func (c *Collector) GetOverview() SystemOverview {
 		return c.demoOverview()
 	}
 	host, _ := os.Hostname()
-	memT, memU, swapT, swapU := readMeminfo()
-	cpuPct := c.readCPUPercent()
+	memT, memU, memAvail, memCached, swapT, swapU := readMeminfo()
+	cpuPct, corePcts := c.readCPUStats()
 	rx, tx := c.readNetRates()
 	dRead, dWrite := c.readDiskIORates("sda")
 	hddMounted := isMountpoint(c.cfg.MountPoint)
+	mountFS := readMountFSTypes()
 
-	disks := []DiskInfo{
-		readDiskStat("eMMC Root", "/", "/dev/mmcblk2p2"),
-	}
+	rootDisk := readDiskStat("eMMC Root", "/", "/dev/mmcblk2p2")
+	rootDisk.FSType = mountFS["/"]
+	disks := []DiskInfo{rootDisk}
 	if hddMounted {
-		disks = append(disks, readDiskStat("HDD Storage", c.cfg.MountPoint, "/dev/sda1"))
+		hddDisk := readDiskStat("HDD Storage", c.cfg.MountPoint, "/dev/sda1")
+		hddDisk.FSType = mountFS[c.cfg.MountPoint]
+		disks = append(disks, hddDisk)
 	}
 
 	return SystemOverview{
-		DemoMode:     false,
-		Timestamp:    time.Now(),
-		Hostname:     host,
-		OS:           readOSPrettyName(),
-		Kernel:       readTrim("/proc/sys/kernel/osrelease"),
-		Arch:         runtime.GOARCH,
-		AgentVersion: AppVersion,
-		UptimeSec:    readUptime(),
-		CPUPercent:   round1(cpuPct),
-		CPUCores:     runtime.NumCPU(),
-		CPUFreqMHz:   readCPUFreqMHz(),
-		LoadAvg:      readLoadAvg(),
-		SoCTempC:     round1(readSoCTemp()),
-		MemTotalB:    memT,
-		MemUsedB:     memU,
-		SwapTotalB:   swapT,
-		SwapUsedB:    swapU,
-		Disks:        disks,
-		NetRxBps:     rx,
-		NetTxBps:     tx,
-		DiskReadBps:  dRead,
-		DiskWriteBps: dWrite,
-		Containers:   c.readDockerContainersCached(),
-		Services:     c.readCoreServices(),
-		TopProcesses: c.readTopProcessesCached(),
-		NetworkInfo:  c.readNetworkInfo(),
-		LazyInitRun:  isProcRunning("ext4lazyinit"),
-		HDDMounted:   hddMounted,
-		HDDMountMode: readMountMode(c.cfg.MountPoint),
-		USBDriver:    readUSBDriver(),
-		USBWatchdog:  c.readUSBWatchdog(),
+		DemoMode:      false,
+		Timestamp:     time.Now(),
+		Hostname:      host,
+		OS:            readOSPrettyName(),
+		Kernel:        readTrim("/proc/sys/kernel/osrelease"),
+		Arch:          runtime.GOARCH,
+		AgentVersion:  AppVersion,
+		UptimeSec:     readUptime(),
+		CPUPercent:    round1(cpuPct),
+		CPUCores:      runtime.NumCPU(),
+		CPUFreqMHz:    readCPUFreqMHz(),
+		CPUPerCore:    corePcts,
+		CPUModel:      c.cpuModel,
+		LoadAvg:       readLoadAvg(),
+		SoCTempC:      round1(readSoCTemp()),
+		MemTotalB:     memT,
+		MemUsedB:      memU,
+		MemAvailB:     memAvail,
+		MemCachedB:    memCached,
+		SwapTotalB:    swapT,
+		SwapUsedB:     swapU,
+		Disks:         disks,
+		NetRxBps:      rx,
+		NetTxBps:      tx,
+		ActiveSockets: readSockstat(),
+		DiskReadBps:   dRead,
+		DiskWriteBps:  dWrite,
+		Containers:    c.readDockerContainersCached(),
+		Services:      c.readCoreServices(),
+		TopProcesses:  c.readTopProcessesCached(),
+		NetworkInfo:   c.readNetworkInfo(),
+		LazyInitRun:   isProcRunning("ext4lazyinit"),
+		HDDMounted:    hddMounted,
+		HDDMountMode:  readMountMode(c.cfg.MountPoint),
+		USBDriver:     readUSBDriver(),
+		USBWatchdog:   c.readUSBWatchdog(),
 	}
 }
 
-func (c *Collector) readCPUPercent() float64 {
-	f, err := os.Open("/proc/stat")
-	if err != nil {
-		return 0
-	}
-	defer f.Close()
-	sc := bufio.NewScanner(f)
-	if !sc.Scan() {
-		return 0
-	}
-	fields := strings.Fields(sc.Text())
+func parseCPULine(fields []string) (cpuSample, bool) {
 	if len(fields) < 5 {
-		return 0
+		return cpuSample{}, false
 	}
 	var vals []uint64
 	for _, s := range fields[1:] {
@@ -579,41 +651,88 @@ func (c *Collector) readCPUPercent() float64 {
 	if len(vals) > 4 {
 		idle += vals[4]
 	}
-	cur := cpuSample{idle: idle, total: total}
+	return cpuSample{idle: idle, total: total}, true
+}
+
+func parseProcStatCores(content string) (cpuSample, []cpuSample) {
+	var agg cpuSample
+	var cores []cpuSample
+	for _, line := range strings.Split(content, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 5 || !strings.HasPrefix(fields[0], "cpu") {
+			continue
+		}
+		sample, ok := parseCPULine(fields)
+		if !ok {
+			continue
+		}
+		if fields[0] == "cpu" {
+			agg = sample
+		} else if len(fields[0]) > 3 && fields[0][3] >= '0' && fields[0][3] <= '9' {
+			cores = append(cores, sample)
+		}
+	}
+	return agg, cores
+}
+
+func calcCPUDiff(prev, cur cpuSample) float64 {
+	if cur.total <= prev.total || cur.idle < prev.idle {
+		return 0
+	}
+	dt := cur.total - prev.total
+	di := cur.idle - prev.idle
+	if dt == 0 {
+		return 0
+	}
+	pct := float64(dt-di) / float64(dt) * 100
+	if pct < 0 {
+		return 0
+	}
+	if pct > 100 {
+		return 100
+	}
+	return round1(pct)
+}
+
+func (c *Collector) readCPUStats() (float64, []float64) {
+	b, err := os.ReadFile("/proc/stat")
+	if err != nil {
+		return 0, nil
+	}
+	cur, curCores := parseProcStatCores(string(b))
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := time.Now()
 	if !c.hasCPU {
 		c.lastCPU = cur
+		c.lastCoreCPU = curCores
 		c.lastCPUTS = now
 		c.hasCPU = true
-		return 0
+		return 0, nil
 	}
 	if now.Sub(c.lastCPUTS) < 2*time.Second {
-		return c.lastCPUPct
+		cp := make([]float64, len(c.lastCorePct))
+		copy(cp, c.lastCorePct)
+		return c.lastCPUPct, cp
 	}
-	if cur.total < c.lastCPU.total || cur.idle < c.lastCPU.idle {
-		c.lastCPU = cur
-		c.lastCPUTS = now
-		return c.lastCPUPct
+	if cur.total > c.lastCPU.total && cur.idle >= c.lastCPU.idle {
+		c.lastCPUPct = calcCPUDiff(c.lastCPU, cur)
 	}
-	dt := cur.total - c.lastCPU.total
-	di := cur.idle - c.lastCPU.idle
+	if len(curCores) > 0 && len(curCores) == len(c.lastCoreCPU) {
+		corePcts := make([]float64, len(curCores))
+		for i := range curCores {
+			corePcts[i] = calcCPUDiff(c.lastCoreCPU[i], curCores[i])
+		}
+		c.lastCorePct = corePcts
+	}
 	c.lastCPU = cur
+	c.lastCoreCPU = curCores
 	c.lastCPUTS = now
-	if dt == 0 {
-		return c.lastCPUPct
-	}
-	pct := float64(dt-di) / float64(dt) * 100
-	if pct < 0 {
-		pct = 0
-	}
-	if pct > 100 {
-		pct = 100
-	}
-	c.lastCPUPct = pct
-	return pct
+
+	cp := make([]float64, len(c.lastCorePct))
+	copy(cp, c.lastCorePct)
+	return c.lastCPUPct, cp
 }
 
 func (c *Collector) readNetRates() (float64, float64) {
@@ -741,13 +860,13 @@ func (c *Collector) readUSBWatchdog() USBWatchdog {
 	return w
 }
 
-func readMeminfo() (memTotal, memUsed, swapTotal, swapUsed uint64) {
+func readMeminfo() (memTotal, memUsed, memAvail, memCached, swapTotal, swapUsed uint64) {
 	f, err := os.Open("/proc/meminfo")
 	if err != nil {
 		return
 	}
 	defer f.Close()
-	var memAvail, swapFree uint64
+	var swapFree, buffers, cached uint64
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
 		fields := strings.Fields(sc.Text())
@@ -761,12 +880,17 @@ func readMeminfo() (memTotal, memUsed, swapTotal, swapUsed uint64) {
 			memTotal = v
 		case "MemAvailable:":
 			memAvail = v
+		case "Buffers:":
+			buffers = v
+		case "Cached:":
+			cached = v
 		case "SwapTotal:":
 			swapTotal = v
 		case "SwapFree:":
 			swapFree = v
 		}
 	}
+	memCached = buffers + cached
 	if memTotal > memAvail {
 		memUsed = memTotal - memAvail
 	}
@@ -774,6 +898,77 @@ func readMeminfo() (memTotal, memUsed, swapTotal, swapUsed uint64) {
 		swapUsed = swapTotal - swapFree
 	}
 	return
+}
+
+func parseSockstat(content string) int {
+	total := 0
+	for _, line := range strings.Split(content, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 3 {
+			continue
+		}
+		if fields[0] == "TCP:" || fields[0] == "UDP:" {
+			for i := 1; i+1 < len(fields); i += 2 {
+				if fields[i] == "inuse" {
+					if v, err := strconv.Atoi(fields[i+1]); err == nil {
+						total += v
+					}
+					break
+				}
+			}
+		}
+	}
+	return total
+}
+
+func readSockstat() int {
+	b, err := os.ReadFile("/proc/net/sockstat")
+	if err != nil {
+		return 0
+	}
+	return parseSockstat(string(b))
+}
+
+func parseMountFSTypes(content string) map[string]string {
+	out := make(map[string]string)
+	for _, line := range strings.Split(content, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 3 {
+			out[fields[1]] = fields[2]
+		}
+	}
+	return out
+}
+
+func readMountFSTypes() map[string]string {
+	b, err := os.ReadFile("/proc/mounts")
+	if err != nil {
+		return map[string]string{}
+	}
+	return parseMountFSTypes(string(b))
+}
+
+func readCPUModel() string {
+	if m := strings.TrimRight(readTrim("/proc/device-tree/model"), "\x00"); m != "" {
+		return m
+	}
+	f, err := os.Open("/proc/cpuinfo")
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		line := sc.Text()
+		if strings.HasPrefix(line, "model name") || strings.HasPrefix(line, "Hardware") {
+			if parts := strings.SplitN(line, ":", 2); len(parts) == 2 {
+				if val := strings.TrimSpace(parts[1]); val != "" {
+					return val
+				}
+			}
+		}
+	}
+	return ""
 }
 
 func readUptime() uint64 {
@@ -969,6 +1164,13 @@ func (c *Collector) readNetworkInfo() NetworkInfo {
 	return info
 }
 
+func (c *Collector) GetVPSCheck() VPSCheck {
+	if runtime.GOOS != "linux" {
+		return VPSCheck{Reachable: true, LatencyMs: 42, Host: "vps:3030", CheckedAt: time.Now()}
+	}
+	return c.readVPSCheck()
+}
+
 func (c *Collector) readVPSCheck() VPSCheck {
 	c.mu.RLock()
 	if time.Now().Before(c.vpsExpiry) && !c.vpsCache.CheckedAt.IsZero() {
@@ -1020,6 +1222,132 @@ func readVPSEndpoint(envPath string) (host, port string) {
 		}
 	}
 	return host, port
+}
+
+func (c *Collector) ProbeService(kind, target string, allowedIPs []string) (ProbeResult, error) {
+	kind = strings.ToLower(strings.TrimSpace(kind))
+	target = strings.TrimSpace(target)
+	now := time.Now()
+	res := ProbeResult{
+		Target:    target,
+		Kind:      kind,
+		CheckedAt: now,
+	}
+
+	switch kind {
+	case "systemd":
+		if !serviceUnitRe.MatchString(target) {
+			return res, fmt.Errorf("invalid systemd unit name")
+		}
+		allowed := false
+		for _, u := range c.GetServiceUnits() {
+			if u == target {
+				allowed = true
+				break
+			}
+		}
+		switch target {
+		case "docker.service", "ssh.service", "tailscaled.service":
+			allowed = true
+		}
+		if !allowed {
+			return res, fmt.Errorf("unit '%s' is not in the monitored allowlist", target)
+		}
+		if runtime.GOOS != "linux" {
+			res.OK = true
+			res.State = "active"
+			res.LatencyMs = 4
+			return res, nil
+		}
+		start := time.Now()
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		out, err := exec.CommandContext(ctx, "systemctl", "is-active", target).Output()
+		res.LatencyMs = time.Since(start).Milliseconds()
+		state := strings.TrimSpace(string(out))
+		if state == "" {
+			state = "unknown"
+		}
+		res.State = state
+		res.OK = err == nil && state == "active"
+		if err != nil && !res.OK {
+			res.Error = state
+		}
+		return res, nil
+
+	case "tcp":
+		if target != "vps" {
+			return res, fmt.Errorf("tcp probe target must be 'vps'")
+		}
+		if runtime.GOOS != "linux" {
+			res.OK = true
+			res.State = "reachable"
+			res.LatencyMs = 38
+			return res, nil
+		}
+		host, port := readVPSEndpoint(c.cfg.EnvFile)
+		if host == "" {
+			res.State = "unconfigured"
+			res.Error = "VPS_HOST not configured"
+			return res, nil
+		}
+		start := time.Now()
+		conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, port), 3*time.Second)
+		res.LatencyMs = time.Since(start).Milliseconds()
+		if err != nil {
+			res.State = "unreachable"
+			res.Error = err.Error()
+			return res, nil
+		}
+		_ = conn.Close()
+		res.OK = true
+		res.State = "reachable"
+		return res, nil
+
+	case "ping":
+		allowed := target == "1.1.1.1"
+		if !allowed {
+			for _, ip := range allowedIPs {
+				if ip == target {
+					allowed = true
+					break
+				}
+			}
+		}
+		if !allowed || net.ParseIP(target) == nil {
+			return res, fmt.Errorf("ping target '%s' is not in the allowlist", target)
+		}
+		if runtime.GOOS != "linux" {
+			res.OK = true
+			res.State = "reachable"
+			res.LatencyMs = 12
+			return res, nil
+		}
+		start := time.Now()
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		out, err := exec.CommandContext(ctx, "ping", "-c", "1", "-W", "2", target).Output()
+		res.LatencyMs = time.Since(start).Milliseconds()
+		if err != nil {
+			res.State = "unreachable"
+			res.Error = "no ping reply"
+			return res, nil
+		}
+		res.OK = true
+		res.State = "reachable"
+		if idx := strings.Index(string(out), "time="); idx >= 0 {
+			fields := strings.Fields(string(out)[idx+5:])
+			if len(fields) > 0 {
+				if ms, err := strconv.ParseFloat(fields[0], 64); err == nil {
+					res.LatencyMs = int64(ms + 0.5)
+				}
+			}
+		}
+		return res, nil
+
+	default:
+		return res, fmt.Errorf("unsupported probe kind '%s'", kind)
+	}
 }
 
 func (c *Collector) GetQuickLinks() []QuickLink {

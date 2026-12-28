@@ -472,3 +472,328 @@ func TestSecurityAuditRegressions(t *testing.T) {
 		t.Fatalf("unexpected updated env file: %q", string(rawEnv))
 	}
 }
+
+func TestProcParsersAndBackwardCompat(t *testing.T) {
+	statSample := `cpu  1000 50 500 8000 100 0 20 0 0 0
+cpu0 250 10 125 2000 25 0 5 0 0 0
+cpu1 300 20 150 1900 30 0 5 0 0 0
+cpu2 220 10 110 2100 20 0 5 0 0 0
+cpu3 230 10 115 2000 25 0 5 0 0 0
+intr 12345
+`
+	agg, cores := parseProcStatCores(statSample)
+	if agg.total != 9670 || agg.idle != 8100 {
+		t.Fatalf("unexpected aggregate cpuSample: %+v", agg)
+	}
+	if len(cores) != 4 {
+		t.Fatalf("expected 4 per-core samples, got %d", len(cores))
+	}
+	if cores[1].total != 2405 || cores[1].idle != 1930 {
+		t.Fatalf("unexpected cpu1 sample: %+v", cores[1])
+	}
+
+	sockSample := `sockets: used 240
+TCP: inuse 142 orphan 0 tw 18 alloc 160 mem 12
+UDP: inuse 6 mem 2
+UDPLITE: inuse 0
+RAW: inuse 0
+`
+	if got := parseSockstat(sockSample); got != 148 {
+		t.Fatalf("expected 148 active sockets, got %d", got)
+	}
+
+	mountsSample := `/dev/mmcblk2p2 / ext4 rw,noatime 0 0
+/dev/sda1 /mnt/storage ext4 rw,relatime 0 0
+tmpfs /run tmpfs rw,nosuid 0 0
+`
+	fsTypes := parseMountFSTypes(mountsSample)
+	if fsTypes["/"] != "ext4" || fsTypes["/mnt/storage"] != "ext4" || fsTypes["/run"] != "tmpfs" {
+		t.Fatalf("unexpected mount fs types: %+v", fsTypes)
+	}
+
+	// Legacy agent payload without new optional fields must unmarshal and ingest cleanly.
+	legacyJSON := `{"node_id":"vps-legacy","agent_version":"2.0.0","overview":{"hostname":"vps-legacy","os":"Ubuntu 24.04","arch":"amd64","uptime_sec":900,"cpu_percent":12.5,"mem_total_b":4096,"mem_used_b":1024,"disks":[{"label":"Root","mount_point":"/","device":"/dev/vda1","total_b":1000,"used_b":400,"free_b":600,"percent":40}]}}`
+	var payload AgentReportPayload
+	if err := json.Unmarshal([]byte(legacyJSON), &payload); err != nil {
+		t.Fatalf("legacy payload failed to unmarshal: %v", err)
+	}
+	dir := t.TempDir()
+	store := NewNodeStore(dir)
+	_, tok, err := store.CreateNode("vps-legacy", "VPS Legacy")
+	if err != nil {
+		t.Fatalf("create node failed: %v", err)
+	}
+	if err := store.VerifyAndIngest(payload.NodeID, tok, payload.Overview); err != nil {
+		t.Fatalf("legacy payload ingest failed: %v", err)
+	}
+	ov, ok := store.GetOverview("vps-legacy")
+	if !ok || ov.Hostname != "vps-legacy" || len(ov.CPUPerCore) != 0 || ov.ActiveSockets != 0 {
+		t.Fatalf("unexpected ingested legacy overview: ok=%v ov=%+v", ok, ov)
+	}
+}
+
+func TestHistory7dRetentionAndFallback(t *testing.T) {
+	dir := t.TempDir()
+	c := NewCollector(Config{DataDir: dir})
+	now := time.Now()
+	c.mu.Lock()
+	c.history7d = nil
+	c.mu.Unlock()
+	for i := 350; i >= 1; i-- {
+		pt := HistoryPoint{
+			Time:       now.Add(-time.Duration(i*30) * time.Minute).Format("02/01 15:04"),
+			TS:         now.Add(-time.Duration(i*30) * time.Minute).Unix(),
+			CPUPercent: 20,
+		}
+		c.appendHistory7dLocked(pt)
+	}
+	pts7d := c.GetHistory("7d")
+	if len(pts7d) > 336 {
+		t.Fatalf("expected collector 7d history <= 336 points, got %d", len(pts7d))
+	}
+	if len(pts7d) < 300 {
+		t.Fatalf("expected collector 7d history populated, got %d", len(pts7d))
+	}
+
+	// NodeStore 7d fallback when history7d is empty uses existing 24h history.
+	ns := NewNodeStore(dir)
+	_, tok, err := ns.CreateNode("vps-hist", "VPS Hist")
+	if err != nil {
+		t.Fatalf("create node failed: %v", err)
+	}
+	if err := ns.VerifyAndIngest("vps-hist", tok, SystemOverview{Hostname: "vps-hist", CPUPercent: 33.3, MemTotalB: 1000, MemUsedB: 500}); err != nil {
+		t.Fatalf("ingest failed: %v", err)
+	}
+	node7d := ns.GetHistory("vps-hist", "7d")
+	if len(node7d) != 1 {
+		t.Fatalf("expected 1 point in node 7d history, got %d", len(node7d))
+	}
+}
+
+func TestFleetAggregation(t *testing.T) {
+	dir := t.TempDir()
+	ns := NewNodeStore(dir)
+	_, tok1, err := ns.CreateNode("vps-prod", "VPS Production")
+	if err != nil {
+		t.Fatalf("create vps-prod failed: %v", err)
+	}
+	if _, _, err := ns.CreateNode("vps-pending", "VPS Pending"); err != nil {
+		t.Fatalf("create vps-pending failed: %v", err)
+	}
+	if err := ns.VerifyAndIngest("vps-prod", tok1, SystemOverview{
+		Hostname:   "vps-prod",
+		OS:         "Ubuntu 24.04",
+		Arch:       "amd64",
+		CPUPercent: 31.4,
+		MemTotalB:  8192,
+		MemUsedB:   4096,
+		NetworkInfo: NetworkInfo{
+			IPs: []NetworkIP{{Iface: "tailscale0", IP: "100.64.0.12", Kind: "tailscale"}},
+		},
+	}); err != nil {
+		t.Fatalf("ingest vps-prod failed: %v", err)
+	}
+
+	localOV := SystemOverview{
+		Hostname: "b860h-server",
+		Arch:     "arm64",
+		NetworkInfo: NetworkInfo{
+			IPs: []NetworkIP{{Iface: "tailscale0", IP: "100.64.0.24", Kind: "tailscale"}},
+		},
+	}
+	fleet := ns.ListFleet(localOV)
+	if len(fleet) != 3 {
+		t.Fatalf("expected 3 fleet nodes, got %d", len(fleet))
+	}
+	if fleet[0].Overview == nil || !fleet[0].Summary.IsLocal {
+		t.Fatalf("expected local node first with overview: %+v", fleet[0])
+	}
+	if fleet[1].Overview == nil || fleet[1].Summary.ID != "vps-prod" {
+		t.Fatalf("expected vps-prod with overview: %+v", fleet[1])
+	}
+	if fleet[2].Overview != nil || fleet[2].Summary.ID != "vps-pending" {
+		t.Fatalf("expected vps-pending with nil overview: %+v", fleet[2])
+	}
+
+	ips := ns.KnownNodeIPs(localOV)
+	foundLocal, foundRemote := false, false
+	for _, ip := range ips {
+		if ip == "100.64.0.24" {
+			foundLocal = true
+		}
+		if ip == "100.64.0.12" {
+			foundRemote = true
+		}
+	}
+	if !foundLocal || !foundRemote {
+		t.Fatalf("expected both local and remote IPs in KnownNodeIPs, got %v", ips)
+	}
+}
+
+func TestAlertsReportAndUIOnlyAck(t *testing.T) {
+	dir := t.TempDir()
+	cfg := Config{DataDir: dir, DBName: "adora_dev"}
+	c := NewCollector(cfg)
+	ns := NewNodeStore(dir)
+	n := NewNotifier(cfg, c, ns)
+
+	// Lower SoC threshold below demo SoC temp (48.5°C) to trigger a real active alert.
+	s := defaultNotificationSettings()
+	s.SoCTempThreshold = 45
+	if err := n.SaveSettings(s); err != nil {
+		t.Fatalf("save settings failed: %v", err)
+	}
+
+	rep := n.GetAlertsReport()
+	if rep.ActiveCount == 0 || rep.UnackedCount == 0 {
+		t.Fatalf("expected active unacked SoC temp alert, got %+v", rep)
+	}
+	foundSoC := false
+	for _, a := range rep.Active {
+		if a.Key == "soc_temp" {
+			foundSoC = true
+			if a.Acknowledged || a.TriggeredAt.IsZero() {
+				t.Fatalf("unexpected soc_temp alert state: %+v", a)
+			}
+		}
+	}
+	if !foundSoC {
+		t.Fatalf("expected soc_temp in active alerts, got %+v", rep.Active)
+	}
+
+	if err := n.AcknowledgeAlert("soc_temp", true); err != nil {
+		t.Fatalf("ack failed: %v", err)
+	}
+	if err := n.AcknowledgeAlert("bad key;rm", true); err == nil {
+		t.Fatal("expected invalid alert key to fail")
+	}
+
+	// Reload Notifier to verify persistence of UI-only ack.
+	n2 := NewNotifier(cfg, c, ns)
+	rep2 := n2.GetAlertsReport()
+	if rep2.ActiveCount != rep.ActiveCount || rep2.UnackedCount != 0 {
+		t.Fatalf("expected acked alert to persist with 0 unacked, got %+v", rep2)
+	}
+
+	// Raise threshold so alert resolves -> ack should auto-clear.
+	s.SoCTempThreshold = 75
+	if err := n2.SaveSettings(s); err != nil {
+		t.Fatalf("save settings failed: %v", err)
+	}
+	repResolved := n2.GetAlertsReport()
+	if repResolved.ActiveCount != 0 {
+		t.Fatalf("expected 0 active alerts after raising threshold, got %+v", repResolved)
+	}
+
+	// Re-trigger -> must appear unacknowledged again.
+	s.SoCTempThreshold = 45
+	if err := n2.SaveSettings(s); err != nil {
+		t.Fatalf("save settings failed: %v", err)
+	}
+	repRefired := n2.GetAlertsReport()
+	if repRefired.UnackedCount == 0 {
+		t.Fatalf("expected re-fired alert to be unacknowledged, got %+v", repRefired)
+	}
+}
+
+func TestServiceProbeAllowlist(t *testing.T) {
+	dir := t.TempDir()
+	c := NewCollector(Config{DataDir: dir})
+
+	if _, err := c.ProbeService("ping", "8.8.8.8", []string{"100.64.0.12"}); err == nil {
+		t.Fatal("expected arbitrary ping IP to be rejected (SSRF guard)")
+	}
+	if _, err := c.ProbeService("tcp", "evil.example:443", nil); err == nil {
+		t.Fatal("expected arbitrary tcp host to be rejected (SSRF guard)")
+	}
+	if _, err := c.ProbeService("systemd", "nginx;rm -rf /", nil); err == nil {
+		t.Fatal("expected shell metacharacters in unit to be rejected")
+	}
+	if _, err := c.ProbeService("systemd", "unlisted.service", nil); err == nil {
+		t.Fatal("expected unlisted systemd unit to be rejected")
+	}
+
+	resSvc, err := c.ProbeService("systemd", "docker.service", nil)
+	if err != nil || !resSvc.OK || resSvc.Target != "docker.service" {
+		t.Fatalf("expected docker.service probe ok, got res=%+v err=%v", resSvc, err)
+	}
+	resVPS, err := c.ProbeService("tcp", "vps", nil)
+	if err != nil || !resVPS.OK || resVPS.Target != "vps" {
+		t.Fatalf("expected vps tcp probe ok in demo mode, got res=%+v err=%v", resVPS, err)
+	}
+	resPing, err := c.ProbeService("ping", "100.64.0.12", []string{"100.64.0.12"})
+	if err != nil || !resPing.OK {
+		t.Fatalf("expected allowlisted node IP ping ok in demo mode, got res=%+v err=%v", resPing, err)
+	}
+}
+
+func TestGetVPSCheckLightweight(t *testing.T) {
+	dir := t.TempDir()
+	c := NewCollector(Config{DataDir: dir})
+	vc := c.GetVPSCheck()
+	if vc.Host == "" || !vc.Reachable || vc.CheckedAt.IsZero() {
+		t.Fatalf("expected valid demo VPSCheck from GetVPSCheck(), got %+v", vc)
+	}
+}
+
+func TestNodeRolePersistenceAndAlertNodeID(t *testing.T) {
+	dir := t.TempDir()
+	ns := NewNodeStore(dir)
+
+	// Invalid role must be rejected.
+	if _, _, err := ns.CreateNodeWithRole("bad-role", "Bad", "router"); err == nil {
+		t.Fatal("expected invalid node role to fail")
+	}
+
+	// Create STB and VPS remote nodes explicitly.
+	recSTB, _, err := ns.CreateNodeWithRole("stb-2", "STB Garage", "stb")
+	if err != nil || recSTB.Role != "stb" {
+		t.Fatalf("expected stb role, got rec=%+v err=%v", recSTB, err)
+	}
+	recVPS, _, err := ns.CreateNodeWithRole("vps-sg", "VPS SG", "vps")
+	if err != nil || recVPS.Role != "vps" {
+		t.Fatalf("expected vps role, got rec=%+v err=%v", recVPS, err)
+	}
+
+	// Update role & name on both local and remote nodes.
+	if _, err := ns.UpdateNode("local", "My Hub", "vps"); err != nil {
+		t.Fatalf("update local node failed: %v", err)
+	}
+	if _, err := ns.UpdateNode("stb-2", "STB Kitchen", "vps"); err != nil {
+		t.Fatalf("update remote node failed: %v", err)
+	}
+
+	// Reload store from disk and verify roles persisted.
+	ns2 := NewNodeStore(dir)
+	list := ns2.ListNodes(SystemOverview{Hostname: "host-a", Arch: "arm64"})
+	roleByID := map[string]string{}
+	for _, item := range list {
+		roleByID[item.ID] = item.Role
+	}
+	if roleByID["local"] != "vps" || roleByID["stb-2"] != "vps" || roleByID["vps-sg"] != "vps" {
+		t.Fatalf("unexpected persisted roles: %+v", roleByID)
+	}
+
+	// AlertItem must carry NodeID so frontend can filter alerts per active node.
+	cfg := Config{DataDir: dir, DBName: "adora_dev"}
+	c := NewCollector(cfg)
+	n := NewNotifier(cfg, c, ns2)
+	s := defaultNotificationSettings()
+	s.SoCTempThreshold = 45
+	if err := n.SaveSettings(s); err != nil {
+		t.Fatalf("save settings failed: %v", err)
+	}
+	rep := n.GetAlertsReport()
+	found := false
+	for _, a := range rep.Active {
+		if a.Key == "soc_temp" {
+			found = true
+			if a.NodeID != "local" {
+				t.Fatalf("expected soc_temp NodeID='local', got %q", a.NodeID)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("expected soc_temp alert in report: %+v", rep.Active)
+	}
+}

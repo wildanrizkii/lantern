@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -18,7 +19,39 @@ import (
 var (
 	telegramBotTokenRe = regexp.MustCompile(`^\d+:[A-Za-z0-9_-]{20,}$`)
 	telegramChatIDRe   = regexp.MustCompile(`^(-?\d+|@[A-Za-z0-9_]{5,})$`)
+	alertKeyRe         = regexp.MustCompile(`^[a-zA-Z0-9_.:-]{1,64}$`)
 )
+
+type AlertItem struct {
+	ID           string    `json:"id"`
+	Key          string    `json:"key"`
+	NodeID       string    `json:"node_id,omitempty"`
+	Severity     string    `json:"severity"` // warning, critical, info
+	Source       string    `json:"source"`
+	Title        string    `json:"title"`
+	Message      string    `json:"message"`
+	MetricValue  string    `json:"metric_value,omitempty"`
+	Threshold    string    `json:"threshold,omitempty"`
+	TriggeredAt  time.Time `json:"triggered_at"`
+	Acknowledged bool      `json:"acknowledged"`
+}
+
+type AlertRuleStatus struct {
+	Key       string `json:"key"`
+	Name      string `json:"name"`
+	Condition string `json:"condition"`
+	Enabled   bool   `json:"enabled"`
+	Firing    bool   `json:"firing"`
+}
+
+type AlertsReport struct {
+	ActiveCount      int               `json:"active_count"`
+	UnackedCount     int               `json:"unacked_count"`
+	CriticalCount    int               `json:"critical_count"`
+	Active           []AlertItem       `json:"active"`
+	Rules            []AlertRuleStatus `json:"rules"`
+	AcknowledgedKeys []string          `json:"acknowledged_keys"`
+}
 
 type NotificationSettings struct {
 	BackupSuccess       bool `json:"backup_success"`
@@ -91,25 +124,31 @@ type Notifier struct {
 	settingsPath   string
 	telegramPath   string
 	digestState    string
+	ackPath        string
 	mu             sync.Mutex
 	settings       NotificationSettings
 	lastAlertTime  map[string]time.Time
 	activeAlerts   map[string]bool
+	ackedAlerts    map[string]bool
+	alertFirstSeen map[string]time.Time
 	lastDigestDate string
 	lastUSBResets  int
 }
 
 func NewNotifier(cfg Config, collector *Collector, nodeStore *NodeStore) *Notifier {
 	n := &Notifier{
-		cfg:           cfg,
-		collector:     collector,
-		nodeStore:     nodeStore,
-		settingsPath:  filepath.Join(cfg.DataDir, "notifications.json"),
-		telegramPath:  filepath.Join(cfg.DataDir, "telegram.json"),
-		digestState:   filepath.Join(cfg.DataDir, "digest-state.json"),
-		settings:      defaultNotificationSettings(),
-		lastAlertTime: make(map[string]time.Time),
-		activeAlerts:  make(map[string]bool),
+		cfg:            cfg,
+		collector:      collector,
+		nodeStore:      nodeStore,
+		settingsPath:   filepath.Join(cfg.DataDir, "notifications.json"),
+		telegramPath:   filepath.Join(cfg.DataDir, "telegram.json"),
+		digestState:    filepath.Join(cfg.DataDir, "digest-state.json"),
+		ackPath:        filepath.Join(cfg.DataDir, "alerts-ack.json"),
+		settings:       defaultNotificationSettings(),
+		lastAlertTime:  make(map[string]time.Time),
+		activeAlerts:   make(map[string]bool),
+		ackedAlerts:    make(map[string]bool),
+		alertFirstSeen: make(map[string]time.Time),
 	}
 	n.load()
 	return n
@@ -129,6 +168,346 @@ func (n *Notifier) load() {
 		if json.Unmarshal(b, &st) == nil {
 			n.lastDigestDate = st.LastDate
 		}
+	}
+	if b, err := os.ReadFile(n.ackPath); err == nil {
+		var keys []string
+		if json.Unmarshal(b, &keys) == nil {
+			for _, k := range keys {
+				if alertKeyRe.MatchString(k) {
+					n.ackedAlerts[k] = true
+				}
+			}
+		}
+	}
+}
+
+func (n *Notifier) saveAcksLocked() error {
+	if err := os.MkdirAll(filepath.Dir(n.ackPath), 0o755); err != nil {
+		return err
+	}
+	keys := make([]string, 0, len(n.ackedAlerts))
+	for k, v := range n.ackedAlerts {
+		if v {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	b, err := json.MarshalIndent(keys, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := n.ackPath + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, n.ackPath)
+}
+
+func (n *Notifier) AcknowledgeAlert(key string, ack bool) error {
+	key = strings.TrimSpace(key)
+	if !alertKeyRe.MatchString(key) {
+		return fmt.Errorf("invalid alert key")
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if ack {
+		n.ackedAlerts[key] = true
+	} else {
+		delete(n.ackedAlerts, key)
+	}
+	return n.saveAcksLocked()
+}
+
+func (n *Notifier) GetAlertsReport() AlertsReport {
+	s := n.GetSettings()
+	ov := n.collector.GetOverview()
+	sm := n.collector.GetSmart(false)
+	vc := n.collector.GetVPSCheck()
+
+	now := time.Now()
+	var active []AlertItem
+	firingKeys := make(map[string]bool)
+
+	addAlert := func(key, nodeID, severity, source, title, msg, metricVal, threshold string) {
+		firingKeys[key] = true
+		active = append(active, AlertItem{
+			ID:          key,
+			Key:         key,
+			NodeID:      nodeID,
+			Severity:    severity,
+			Source:      source,
+			Title:       title,
+			Message:     msg,
+			MetricValue: metricVal,
+			Threshold:   threshold,
+		})
+	}
+
+	localName := ov.Hostname
+	if localName == "" {
+		localName = "local"
+	}
+
+	if s.SoCTempAlert && ov.SoCTempC >= float64(s.SoCTempThreshold) {
+		addAlert(
+			"soc_temp",
+			"local",
+			"warning",
+			localName,
+			"High SoC Temperature",
+			fmt.Sprintf("Thermal sensor reached %.1f°C (threshold %d°C).", ov.SoCTempC, s.SoCTempThreshold),
+			fmt.Sprintf("%.1f°C", ov.SoCTempC),
+			fmt.Sprintf("%d°C", s.SoCTempThreshold),
+		)
+	}
+
+	if s.HDDUnmountedAlert {
+		if !ov.HDDMounted {
+			addAlert(
+				"hdd_unmounted",
+				"local",
+				"critical",
+				localName,
+				"Storage Volume Unmounted",
+				fmt.Sprintf("%s is not mounted. Verify USB HDD power and cable.", n.cfg.MountPoint),
+				"unmounted",
+				"mounted",
+			)
+		} else if ov.HDDMountMode == "ro" {
+			addAlert(
+				"hdd_readonly",
+				"local",
+				"critical",
+				localName,
+				"Storage Mounted Read-Only",
+				fmt.Sprintf("%s switched to read-only (ro). Inspect dmesg and run fsck.", n.cfg.MountPoint),
+				"ro",
+				"rw",
+			)
+		}
+	}
+
+	emmcFiring := false
+	if s.EMMCDiskAlert {
+		for _, d := range ov.Disks {
+			if d.MountPoint == "/" && d.Percent >= float64(s.EMMCThreshold) {
+				emmcFiring = true
+				addAlert(
+					"emmc_full",
+					"local",
+					"warning",
+					localName,
+					"Root Storage Usage High",
+					fmt.Sprintf("Root filesystem usage reached %.1f%% (threshold %d%%).", d.Percent, s.EMMCThreshold),
+					fmt.Sprintf("%.1f%%", d.Percent),
+					fmt.Sprintf("%d%%", s.EMMCThreshold),
+				)
+			}
+		}
+	}
+
+	usbFiring := false
+	if s.USBResetAlert && (ov.USBWatchdog.ResetCount > 0 || ov.USBWatchdog.ErrorCount > 0) {
+		usbFiring = true
+		addAlert(
+			"usb_reset",
+			"local",
+			"warning",
+			localName,
+			"USB Watchdog Errors Detected",
+			fmt.Sprintf("Detected %d USB reset(s) and %d I/O error(s) in kernel log.", ov.USBWatchdog.ResetCount, ov.USBWatchdog.ErrorCount),
+			fmt.Sprintf("%d/%d", ov.USBWatchdog.ResetCount, ov.USBWatchdog.ErrorCount),
+			"0",
+		)
+	}
+
+	hddTempFiring := false
+	smartFiring := false
+	if sm.Error == "" && sm.Model != "" {
+		if s.HDDTempAlert && sm.TempC >= s.HDDTempThreshold {
+			hddTempFiring = true
+			addAlert(
+				"hdd_temp",
+				"local",
+				"warning",
+				localName,
+				"High Drive Temperature",
+				fmt.Sprintf("HDD %s reached %d°C (threshold %d°C).", sm.Device, sm.TempC, s.HDDTempThreshold),
+				fmt.Sprintf("%d°C", sm.TempC),
+				fmt.Sprintf("%d°C", s.HDDTempThreshold),
+			)
+		}
+		if s.SmartErrorAlert {
+			for _, a := range sm.Attributes {
+				if (a.Name == "Reallocated_Sector_Ct" || a.Name == "Current_Pending_Sector" || a.Name == "Offline_Uncorrectable") && a.RawValue > 0 {
+					smartFiring = true
+					addAlert(
+						"smart_"+a.Name,
+						"local",
+						"critical",
+						localName,
+						"SMART Bad Sector Warning",
+						fmt.Sprintf("%s raw value is %d on %s.", a.Name, a.RawValue, sm.Device),
+						fmt.Sprintf("%d", a.RawValue),
+						"0",
+					)
+				}
+			}
+		}
+	}
+
+	vpsFiring := false
+	if s.VPSUnreachableAlert && vc.Host != "" && vc.Host != ":" && !vc.Reachable {
+		vpsFiring = true
+		addAlert(
+			"vps_down",
+			"local",
+			"critical",
+			localName,
+			"Backup VPS Unreachable",
+			fmt.Sprintf("Cannot reach %s (%s).", vc.Host, vc.Error),
+			"unreachable",
+			"reachable",
+		)
+	}
+
+	remoteOfflineFiring := false
+	remoteCPUFiring := false
+	remoteMemFiring := false
+	remoteDiskFiring := false
+	if n.nodeStore != nil {
+		for _, node := range n.nodeStore.ListNodes(ov) {
+			if node.IsLocal || node.LastSeen.IsZero() {
+				continue
+			}
+			if s.NodeOfflineAlert && node.Status == "offline" {
+				remoteOfflineFiring = true
+				addAlert(
+					"node_offline_"+node.ID,
+					node.ID,
+					"critical",
+					node.Name,
+					"Remote Node Offline",
+					fmt.Sprintf("No heartbeat from %s since %s.", node.Name, node.LastSeen.Format("15:04:05")),
+					"offline",
+					"online",
+				)
+				continue
+			}
+			if node.Status == "offline" {
+				continue
+			}
+			if s.RemoteCPUAlert && node.CPUPct >= float64(s.RemoteCPUThreshold) {
+				remoteCPUFiring = true
+				addAlert(
+					"remote_cpu_"+node.ID,
+					node.ID,
+					"warning",
+					node.Name,
+					"High Remote CPU Load",
+					fmt.Sprintf("%s CPU utilization reached %.1f%% (threshold %d%%).", node.Name, node.CPUPct, s.RemoteCPUThreshold),
+					fmt.Sprintf("%.1f%%", node.CPUPct),
+					fmt.Sprintf("%d%%", s.RemoteCPUThreshold),
+				)
+			}
+			if s.RemoteMemAlert && node.MemPct >= float64(s.RemoteMemThreshold) {
+				remoteMemFiring = true
+				addAlert(
+					"remote_mem_"+node.ID,
+					node.ID,
+					"warning",
+					node.Name,
+					"High Remote Memory Usage",
+					fmt.Sprintf("%s memory usage reached %.1f%% (threshold %d%%).", node.Name, node.MemPct, s.RemoteMemThreshold),
+					fmt.Sprintf("%.1f%%", node.MemPct),
+					fmt.Sprintf("%d%%", s.RemoteMemThreshold),
+				)
+			}
+			if s.RemoteDiskAlert && node.DiskPct >= float64(s.RemoteDiskThreshold) {
+				remoteDiskFiring = true
+				addAlert(
+					"remote_disk_"+node.ID,
+					node.ID,
+					"warning",
+					node.Name,
+					"High Remote Disk Usage",
+					fmt.Sprintf("%s disk usage reached %.1f%% (threshold %d%%).", node.Name, node.DiskPct, s.RemoteDiskThreshold),
+					fmt.Sprintf("%.1f%%", node.DiskPct),
+					fmt.Sprintf("%d%%", s.RemoteDiskThreshold),
+				)
+			}
+		}
+	}
+
+	n.mu.Lock()
+	acksChanged := false
+	for k := range n.ackedAlerts {
+		if !firingKeys[k] {
+			delete(n.ackedAlerts, k)
+			acksChanged = true
+		}
+	}
+	for k := range n.alertFirstSeen {
+		if !firingKeys[k] {
+			delete(n.alertFirstSeen, k)
+		}
+	}
+	if acksChanged {
+		_ = n.saveAcksLocked()
+	}
+
+	unackedCount := 0
+	criticalCount := 0
+	var ackedKeys []string
+	for i := range active {
+		k := active[i].Key
+		ts, ok := n.alertFirstSeen[k]
+		if !ok {
+			ts = now
+			n.alertFirstSeen[k] = ts
+		}
+		active[i].TriggeredAt = ts
+		if n.ackedAlerts[k] {
+			active[i].Acknowledged = true
+			ackedKeys = append(ackedKeys, k)
+		} else {
+			unackedCount++
+		}
+		if active[i].Severity == "critical" {
+			criticalCount++
+		}
+	}
+	n.mu.Unlock()
+
+	if active == nil {
+		active = []AlertItem{}
+	}
+	if ackedKeys == nil {
+		ackedKeys = []string{}
+	}
+	sort.Strings(ackedKeys)
+
+	rules := []AlertRuleStatus{
+		{Key: "soc_temp", Name: "SoC Thermal Limit", Condition: fmt.Sprintf("soc_temp_c >= %d°C", s.SoCTempThreshold), Enabled: s.SoCTempAlert, Firing: firingKeys["soc_temp"]},
+		{Key: "hdd_temp", Name: "HDD Thermal Limit", Condition: fmt.Sprintf("hdd_temp_c >= %d°C", s.HDDTempThreshold), Enabled: s.HDDTempAlert, Firing: hddTempFiring},
+		{Key: "emmc_full", Name: "eMMC Storage Limit", Condition: fmt.Sprintf("root_usage >= %d%%", s.EMMCThreshold), Enabled: s.EMMCDiskAlert, Firing: emmcFiring},
+		{Key: "hdd_mount", Name: "External HDD Mount", Condition: "mounted == true && mode == rw", Enabled: s.HDDUnmountedAlert, Firing: firingKeys["hdd_unmounted"] || firingKeys["hdd_readonly"]},
+		{Key: "usb_reset", Name: "USB Kernel Watchdog", Condition: "usb_resets == 0 && io_errors == 0", Enabled: s.USBResetAlert, Firing: usbFiring},
+		{Key: "smart_error", Name: "SMART Bad Sectors", Condition: "bad_sectors == 0", Enabled: s.SmartErrorAlert, Firing: smartFiring},
+		{Key: "vps_down", Name: "VPS Backup Endpoint", Condition: "tcp_reachable == true", Enabled: s.VPSUnreachableAlert, Firing: vpsFiring},
+		{Key: "node_offline", Name: "Remote Node Heartbeat", Condition: "heartbeat_age < 5m", Enabled: s.NodeOfflineAlert, Firing: remoteOfflineFiring},
+		{Key: "remote_cpu", Name: "Remote CPU Saturation", Condition: fmt.Sprintf("remote_cpu >= %d%%", s.RemoteCPUThreshold), Enabled: s.RemoteCPUAlert, Firing: remoteCPUFiring},
+		{Key: "remote_mem", Name: "Remote Memory Pressure", Condition: fmt.Sprintf("remote_mem >= %d%%", s.RemoteMemThreshold), Enabled: s.RemoteMemAlert, Firing: remoteMemFiring},
+		{Key: "remote_disk", Name: "Remote Disk Capacity", Condition: fmt.Sprintf("remote_disk >= %d%%", s.RemoteDiskThreshold), Enabled: s.RemoteDiskAlert, Firing: remoteDiskFiring},
+	}
+
+	return AlertsReport{
+		ActiveCount:      len(active),
+		UnackedCount:     unackedCount,
+		CriticalCount:    criticalCount,
+		Active:           active,
+		Rules:            rules,
+		AcknowledgedKeys: ackedKeys,
 	}
 }
 

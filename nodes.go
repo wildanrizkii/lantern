@@ -21,6 +21,7 @@ var nodeIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 type NodeRecord struct {
 	ID        string    `json:"id"`
 	Name      string    `json:"name"`
+	Role      string    `json:"role,omitempty"` // stb, vps
 	SaltHex   string    `json:"salt_hex"`
 	HashHex   string    `json:"hash_hex"`
 	CreatedAt time.Time `json:"created_at"`
@@ -29,6 +30,7 @@ type NodeRecord struct {
 type NodeSummary struct {
 	ID           string    `json:"id"`
 	Name         string    `json:"name"`
+	Role         string    `json:"role"` // stb, vps
 	IsLocal      bool      `json:"is_local"`
 	Status       string    `json:"status"` // online, stale, offline
 	LastSeen     time.Time `json:"last_seen"`
@@ -42,6 +44,11 @@ type NodeSummary struct {
 	TempC        float64   `json:"temp_c,omitempty"`
 }
 
+type FleetNode struct {
+	Summary  NodeSummary     `json:"summary"`
+	Overview *SystemOverview `json:"overview,omitempty"`
+}
+
 type AgentReportPayload struct {
 	NodeID       string         `json:"node_id"`
 	AgentVersion string         `json:"agent_version,omitempty"`
@@ -53,23 +60,26 @@ type NodeStore struct {
 	nodesPath string
 	localPath string
 
-	mu        sync.RWMutex
-	localName string
-	nodes     map[string]*NodeRecord
-	snapshots map[string]SystemOverview
-	lastSeen  map[string]time.Time
-	histories map[string][]HistoryPoint
+	mu          sync.RWMutex
+	localName   string
+	localRole   string
+	nodes       map[string]*NodeRecord
+	snapshots   map[string]SystemOverview
+	lastSeen    map[string]time.Time
+	histories   map[string][]HistoryPoint
+	histories7d map[string][]HistoryPoint
 }
 
 func NewNodeStore(dataDir string) *NodeStore {
 	s := &NodeStore{
-		dataDir:   dataDir,
-		nodesPath: filepath.Join(dataDir, "nodes.json"),
-		localPath: filepath.Join(dataDir, "local-node.json"),
-		nodes:     make(map[string]*NodeRecord),
-		snapshots: make(map[string]SystemOverview),
-		lastSeen:  make(map[string]time.Time),
-		histories: make(map[string][]HistoryPoint),
+		dataDir:     dataDir,
+		nodesPath:   filepath.Join(dataDir, "nodes.json"),
+		localPath:   filepath.Join(dataDir, "local-node.json"),
+		nodes:       make(map[string]*NodeRecord),
+		snapshots:   make(map[string]SystemOverview),
+		lastSeen:    make(map[string]time.Time),
+		histories:   make(map[string][]HistoryPoint),
+		histories7d: make(map[string][]HistoryPoint),
 	}
 	s.loadNodes()
 	return s
@@ -79,9 +89,13 @@ func (s *NodeStore) loadNodes() {
 	if lb, err := os.ReadFile(s.localPath); err == nil {
 		var meta struct {
 			Name string `json:"name"`
+			Role string `json:"role"`
 		}
 		if json.Unmarshal(lb, &meta) == nil {
 			s.localName = strings.TrimSpace(meta.Name)
+			if r, err := validateNodeRole(meta.Role); err == nil && r != "" {
+				s.localRole = r
+			}
 		}
 	}
 	b, err := os.ReadFile(s.nodesPath)
@@ -126,14 +140,22 @@ func (s *NodeStore) nodeHistoryPath(id string) string {
 	return filepath.Join(s.dataDir, "node-"+id+"-history.json")
 }
 
+func (s *NodeStore) nodeHistory7dPath(id string) string {
+	return filepath.Join(s.dataDir, "node-"+id+"-history-7d.json")
+}
+
 func (s *NodeStore) loadNodeHistoryLocked(id string) {
-	b, err := os.ReadFile(s.nodeHistoryPath(id))
-	if err != nil {
-		return
+	if b, err := os.ReadFile(s.nodeHistoryPath(id)); err == nil {
+		var pts []HistoryPoint
+		if err := json.Unmarshal(b, &pts); err == nil {
+			s.histories[id] = pts
+		}
 	}
-	var pts []HistoryPoint
-	if err := json.Unmarshal(b, &pts); err == nil {
-		s.histories[id] = pts
+	if b, err := os.ReadFile(s.nodeHistory7dPath(id)); err == nil {
+		var pts7d []HistoryPoint
+		if err := json.Unmarshal(b, &pts7d); err == nil {
+			s.histories7d[id] = pts7d
+		}
 	}
 }
 
@@ -146,6 +168,21 @@ func (s *NodeStore) saveNodeHistoryLocked(id string) {
 		return
 	}
 	p := s.nodeHistoryPath(id)
+	tmp := p + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o644); err == nil {
+		_ = os.Rename(tmp, p)
+	}
+}
+
+func (s *NodeStore) saveNodeHistory7dLocked(id string) {
+	if err := os.MkdirAll(s.dataDir, 0o755); err != nil {
+		return
+	}
+	b, err := json.Marshal(s.histories7d[id])
+	if err != nil {
+		return
+	}
+	p := s.nodeHistory7dPath(id)
 	tmp := p + ".tmp"
 	if err := os.WriteFile(tmp, b, 0o644); err == nil {
 		_ = os.Rename(tmp, p)
@@ -169,9 +206,43 @@ func highestDiskPct(disks []DiskInfo) float64 {
 	return round1(maxPct)
 }
 
+func validateNodeRole(role string) (string, error) {
+	r := strings.ToLower(strings.TrimSpace(role))
+	if r == "" {
+		return "", nil
+	}
+	if r != "stb" && r != "vps" {
+		return "", fmt.Errorf("role must be 'stb' or 'vps'")
+	}
+	return r, nil
+}
+
+func resolveNodeRole(stored, arch string, isLocal bool) string {
+	r := strings.ToLower(strings.TrimSpace(stored))
+	if r == "stb" || r == "vps" {
+		return r
+	}
+	a := strings.ToLower(strings.TrimSpace(arch))
+	if a == "arm64" || a == "aarch64" || isLocal {
+		return "stb"
+	}
+	return "vps"
+}
+
 func (s *NodeStore) CreateNode(id, name string) (NodeRecord, string, error) {
+	return s.CreateNodeWithRole(id, name, "vps")
+}
+
+func (s *NodeStore) CreateNodeWithRole(id, name, role string) (NodeRecord, string, error) {
 	id = strings.ToLower(strings.TrimSpace(id))
 	name = strings.TrimSpace(name)
+	cleanRole, err := validateNodeRole(role)
+	if err != nil {
+		return NodeRecord{}, "", err
+	}
+	if cleanRole == "" {
+		cleanRole = "vps"
+	}
 	if id == "local" {
 		return NodeRecord{}, "", fmt.Errorf("node ID 'local' is reserved")
 	}
@@ -202,6 +273,7 @@ func (s *NodeStore) CreateNode(id, name string) (NodeRecord, string, error) {
 	rec := &NodeRecord{
 		ID:        id,
 		Name:      name,
+		Role:      cleanRole,
 		SaltHex:   hex.EncodeToString(salt),
 		HashHex:   hex.EncodeToString(hash),
 		CreatedAt: time.Now(),
@@ -215,10 +287,18 @@ func (s *NodeStore) CreateNode(id, name string) (NodeRecord, string, error) {
 }
 
 func (s *NodeStore) RenameNode(id, newName string) (NodeRecord, error) {
+	return s.UpdateNode(id, newName, "")
+}
+
+func (s *NodeStore) UpdateNode(id, newName, newRole string) (NodeRecord, error) {
 	id = strings.ToLower(strings.TrimSpace(id))
 	newName = strings.TrimSpace(newName)
-	if newName == "" {
-		return NodeRecord{}, fmt.Errorf("name cannot be empty")
+	cleanRole, err := validateNodeRole(newRole)
+	if err != nil {
+		return NodeRecord{}, err
+	}
+	if newName == "" && cleanRole == "" {
+		return NodeRecord{}, fmt.Errorf("name or role must be provided")
 	}
 	if len(newName) > 64 {
 		return NodeRecord{}, fmt.Errorf("name is too long (max 64 characters)")
@@ -229,21 +309,35 @@ func (s *NodeStore) RenameNode(id, newName string) (NodeRecord, error) {
 		if err := os.MkdirAll(s.dataDir, 0o755); err != nil {
 			return NodeRecord{}, err
 		}
-		b, _ := json.Marshal(map[string]string{"name": newName})
+		nextName := s.localName
+		if newName != "" {
+			nextName = newName
+		}
+		nextRole := s.localRole
+		if cleanRole != "" {
+			nextRole = cleanRole
+		}
+		b, _ := json.Marshal(map[string]string{"name": nextName, "role": nextRole})
 		if err := os.WriteFile(s.localPath, b, 0o600); err != nil {
 			return NodeRecord{}, err
 		}
-		s.localName = newName
-		return NodeRecord{ID: "local", Name: newName}, nil
+		s.localName = nextName
+		s.localRole = nextRole
+		return NodeRecord{ID: "local", Name: nextName, Role: nextRole}, nil
 	}
 	rec, ok := s.nodes[id]
 	if !ok {
 		return NodeRecord{}, fmt.Errorf("node '%s' not found", id)
 	}
-	oldName := rec.Name
-	rec.Name = newName
+	oldName, oldRole := rec.Name, rec.Role
+	if newName != "" {
+		rec.Name = newName
+	}
+	if cleanRole != "" {
+		rec.Role = cleanRole
+	}
 	if err := s.saveNodesLocked(); err != nil {
-		rec.Name = oldName
+		rec.Name, rec.Role = oldName, oldRole
 		return NodeRecord{}, err
 	}
 	return *rec, nil
@@ -292,7 +386,9 @@ func (s *NodeStore) DeleteNode(id string) error {
 	delete(s.snapshots, id)
 	delete(s.lastSeen, id)
 	delete(s.histories, id)
+	delete(s.histories7d, id)
 	_ = os.Remove(s.nodeHistoryPath(id))
+	_ = os.Remove(s.nodeHistory7dPath(id))
 	return s.saveNodesLocked()
 }
 
@@ -348,6 +444,18 @@ func (s *NodeStore) VerifyAndIngest(nodeID, bearerToken string, ov SystemOvervie
 		}
 		s.histories[nodeID] = pts
 		s.saveNodeHistoryLocked(nodeID)
+
+		pts7d := s.histories7d[nodeID]
+		if len(pts7d) == 0 || now.Unix()-pts7d[len(pts7d)-1].TS >= history7dIntervalSec {
+			pt7d := pt
+			pt7d.Time = now.Format("02/01 15:04")
+			pts7d = append(pts7d, pt7d)
+			if len(pts7d) > history7dMaxPoints {
+				pts7d = pts7d[len(pts7d)-history7dMaxPoints:]
+			}
+			s.histories7d[nodeID] = pts7d
+			s.saveNodeHistory7dLocked(nodeID)
+		}
 	}
 	return nil
 }
@@ -367,6 +475,7 @@ func (s *NodeStore) ListNodes(localOV SystemOverview) []NodeSummary {
 		{
 			ID:           "local",
 			Name:         localDisplay,
+			Role:         resolveNodeRole(s.localRole, localOV.Arch, true),
 			IsLocal:      true,
 			Status:       "online",
 			LastSeen:     time.Now(),
@@ -409,6 +518,7 @@ func (s *NodeStore) ListNodes(localOV SystemOverview) []NodeSummary {
 		out = append(out, NodeSummary{
 			ID:           n.ID,
 			Name:         n.Name,
+			Role:         resolveNodeRole(n.Role, snap.Arch, false),
 			IsLocal:      false,
 			Status:       status,
 			LastSeen:     ls,
@@ -432,9 +542,80 @@ func (s *NodeStore) GetOverview(id string) (SystemOverview, bool) {
 	return ov, ok
 }
 
+func (s *NodeStore) ListFleet(localOV SystemOverview) []FleetNode {
+	summaries := s.ListNodes(localOV)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	out := make([]FleetNode, 0, len(summaries))
+	for _, sum := range summaries {
+		item := FleetNode{Summary: sum}
+		if sum.IsLocal {
+			cp := localOV
+			item.Overview = &cp
+		} else if snap, ok := s.snapshots[sum.ID]; ok {
+			cp := snap
+			item.Overview = &cp
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
+func (s *NodeStore) KnownNodeIPs(localOV SystemOverview) []string {
+	seen := make(map[string]struct{})
+	var ips []string
+	add := func(ip string) {
+		ip = strings.TrimSpace(ip)
+		if ip == "" {
+			return
+		}
+		if _, exists := seen[ip]; !exists {
+			seen[ip] = struct{}{}
+			ips = append(ips, ip)
+		}
+	}
+	for _, item := range localOV.NetworkInfo.IPs {
+		add(item.IP)
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, snap := range s.snapshots {
+		for _, item := range snap.NetworkInfo.IPs {
+			add(item.IP)
+		}
+	}
+	sort.Strings(ips)
+	return ips
+}
+
 func (s *NodeStore) GetHistory(id, rangeStr string) []HistoryPoint {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	if rangeStr == "7d" {
+		if pts7d := s.histories7d[id]; len(pts7d) >= 2 {
+			cutoff := time.Now().Add(-7 * 24 * time.Hour).Unix()
+			var out []HistoryPoint
+			for _, pt := range pts7d {
+				if pt.TS >= cutoff {
+					out = append(out, pt)
+				}
+			}
+			if len(out) > 0 {
+				return out
+			}
+			out = make([]HistoryPoint, len(pts7d))
+			copy(out, pts7d)
+			return out
+		}
+		pts := s.histories[id]
+		if len(pts) == 0 {
+			return []HistoryPoint{}
+		}
+		out := make([]HistoryPoint, len(pts))
+		copy(out, pts)
+		return out
+	}
 	pts := s.histories[id]
 	if len(pts) == 0 {
 		return []HistoryPoint{}

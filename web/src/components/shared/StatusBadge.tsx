@@ -27,7 +27,7 @@ const TONE_STYLES: Record<StatusTone, { pill: string; dot: string }> = {
 
 export function toneFromState(state: string): StatusTone {
   const s = state.toLowerCase();
-  if (["healthy", "online", "running", "active", "ok", "passed", "reachable", "resolved", "nominal"].includes(s)) {
+  if (["healthy", "online", "running", "active", "ok", "passed", "reachable", "resolved", "normal", "nominal"].includes(s)) {
     return "healthy";
   }
   if (["warning", "warn", "stale", "watch", "degraded", "restarting"].includes(s)) {

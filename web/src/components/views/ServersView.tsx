@@ -125,7 +125,7 @@ export function ServersView({
           icon={<CheckCircle2 aria-hidden="true" className="h-4 w-4 text-emerald-500" />}
           badge={
             <StatusBadge
-              label={metrics.healthyCount === fleet.length ? "All Nominal" : `${metrics.healthyCount}/${fleet.length}`}
+              label={metrics.healthyCount === fleet.length ? "All Normal" : `${metrics.healthyCount}/${fleet.length}`}
               tone={metrics.healthyCount === fleet.length ? "healthy" : "warning"}
             />
           }
@@ -139,7 +139,7 @@ export function ServersView({
             metrics.thermalWarnings > 0 ? (
               <StatusBadge label={`${metrics.maxTemp.toFixed(1)}°C`} tone="warning" />
             ) : (
-              <StatusBadge label="Nominal" tone="healthy" />
+              <StatusBadge label="Normal" tone="healthy" />
             )
           }
           sub={`Threshold ${socThreshold}°C`}
@@ -259,7 +259,6 @@ export function ServersView({
                             variant="danger"
                             size="sm"
                             onClick={() => setDeleteTarget(s)}
-                            className="border border-red-500/30 bg-red-500/10 text-red-600 dark:text-red-400"
                           >
                             <Trash2 aria-hidden="true" className="h-3.5 w-3.5" />
                             Remove

@@ -151,7 +151,6 @@ export function VpsMonitoringView({
               variant="danger"
               size="sm"
               onClick={() => setDeleteTarget(activeRemote.summary)}
-              className="border border-red-500/30 bg-red-500/10 text-red-600 dark:text-red-400"
             >
               <Trash2 aria-hidden="true" className="h-3.5 w-3.5" />
               Remove

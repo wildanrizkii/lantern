@@ -24,7 +24,7 @@ import {
   Sun,
   X,
 } from "lucide-react";
-import type { AlertItem, NavTab, NodeSummary, TelegramLogEntry } from "../../types";
+import { formatBytes, type AlertItem, type NavTab, type NodeSummary, type TelegramLogEntry } from "../../types";
 import { StatusBadge } from "../shared/StatusBadge";
 import { Button } from "../ui/Button";
 import { LanternLogo } from "../ui/LanternLogo";
@@ -72,6 +72,7 @@ interface Props {
   recentNotifs: TelegramLogEntry[];
   alertsUnackedCount: number;
   onAckAlert: (key: string, acknowledged: boolean) => void;
+  storageSummary?: { usedB: number; totalB: number; percent: number };
   lastUpdated: string;
   isFetching: boolean;
   isDemo: boolean;
@@ -103,6 +104,7 @@ export function AppShell({
   recentNotifs,
   alertsUnackedCount,
   onAckAlert,
+  storageSummary,
   lastUpdated,
   isFetching,
   isDemo,
@@ -299,7 +301,7 @@ export function AppShell({
         {renderNavList(secondaryItems, isCompact)}
       </nav>
 
-      <div className="shrink-0 border-t border-[var(--border)] p-2.5">
+      <div className="shrink-0 p-2.5">
         {isCompact ? (
           <div className="flex flex-col items-center gap-2">
             <Button
@@ -314,23 +316,55 @@ export function AppShell({
             </Button>
           </div>
         ) : (
-          <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-elevated)]/70 p-2.5">
+          <button
+            type="button"
+            onClick={() => handleSelect("storage")}
+            className="block w-full rounded-lg px-2.5 py-2 text-left transition-colors duration-120 hover:bg-[var(--surface-elevated)]/60"
+            title="Open Storage"
+          >
             <div className="flex items-center justify-between gap-2 text-xs">
-              <span className="font-medium text-[var(--fg)]">Collectors</span>
-              <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-emerald-600 dark:text-emerald-400">
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
-                Active
+              <span className="inline-flex items-center gap-1.5 font-medium text-[var(--fg)]">
+                <HardDrive aria-hidden="true" className="h-3.5 w-3.5 text-[var(--accent)]" />
+                Storage
+              </span>
+              <span
+                className={`font-mono text-[11px] font-semibold tabular-nums ${
+                  (storageSummary?.percent ?? 0) >= 85
+                    ? "text-red-600 dark:text-red-400"
+                    : (storageSummary?.percent ?? 0) >= 70
+                    ? "text-amber-600 dark:text-amber-400"
+                    : "text-[var(--fg)]"
+                }`}
+              >
+                {storageSummary && storageSummary.totalB > 0
+                  ? `${storageSummary.percent.toFixed(1)}%`
+                  : "—"}
               </span>
             </div>
-            <div className="mt-1 flex items-center justify-between gap-2 font-mono text-[11px] text-[var(--fg-muted)] tabular-nums">
-              <span>Hub · Agent · SMART</span>
-              {isDemo && (
-                <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
-                  DEMO
-                </span>
-              )}
+            <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-high)]">
+              <div
+                className={`h-full rounded-full transition-[width] duration-200 ${
+                  (storageSummary?.percent ?? 0) >= 85
+                    ? "bg-red-500"
+                    : (storageSummary?.percent ?? 0) >= 70
+                    ? "bg-amber-500"
+                    : "bg-[var(--accent)]"
+                }`}
+                style={{
+                  width: `${
+                    storageSummary && storageSummary.totalB > 0
+                      ? Math.min(Math.max(storageSummary.percent, 2), 100)
+                      : 0
+                  }%`,
+                }}
+              />
             </div>
-          </div>
+            <div className="mt-1.5 truncate font-mono text-[11px] text-[var(--fg-muted)] tabular-nums">
+              {storageSummary && storageSummary.totalB > 0
+                ? `${formatBytes(storageSummary.usedB)} / ${formatBytes(storageSummary.totalB)}`
+                : "No storage data yet"}
+            </div>
+          </button>
         )}
       </div>
     </div>
@@ -374,7 +408,7 @@ export function AppShell({
               <Menu aria-hidden="true" className="h-4 w-4" />
             </Button>
 
-            <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1.5 text-xs sm:text-[13px]">
+            <nav aria-label="Breadcrumb" className="hidden min-w-0 items-center gap-1.5 text-[13px] sm:flex">
               <span className="hidden text-[var(--fg-muted)] sm:inline">{currentNav.group}</span>
               <span className="hidden text-[var(--fg-muted)]/60 sm:inline" aria-hidden="true">
                 /
@@ -382,11 +416,6 @@ export function AppShell({
               <h1 className="truncate font-semibold tracking-tight text-[var(--fg)]">
                 {currentNav.label}
               </h1>
-              {isDemo && (
-                <span className="ml-1 rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-700 dark:text-amber-300 lg:hidden">
-                  DEMO
-                </span>
-              )}
             </nav>
           </div>
 
@@ -654,7 +683,7 @@ export function AppShell({
                 onClick={onRequestLogout}
                 aria-label="Sign out"
                 title="Sign out"
-                className="h-8 w-8 border border-[var(--border)] bg-[var(--surface-elevated)]"
+                className="h-8 w-8"
               >
                 <LogOut aria-hidden="true" className="h-3.5 w-3.5" />
               </Button>

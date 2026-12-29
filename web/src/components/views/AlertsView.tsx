@@ -140,7 +140,7 @@ export function AlertsView({
           icon={<CheckCircle2 aria-hidden="true" className="h-4 w-4 text-emerald-500" />}
           badge={
             <StatusBadge
-              label={scopedCritical === 0 ? "Nominal" : "Critical"}
+              label={scopedCritical === 0 ? "Normal" : "Critical"}
               tone={scopedCritical === 0 ? "healthy" : "critical"}
               dot={false}
             />

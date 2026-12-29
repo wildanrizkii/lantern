@@ -161,7 +161,6 @@ export function StbMonitoringView({
               variant="danger"
               size="sm"
               onClick={() => setDeleteTarget(activeSTB.summary)}
-              className="border border-red-500/30 bg-red-500/10 text-red-600 dark:text-red-400"
             >
               <Trash2 aria-hidden="true" className="h-3.5 w-3.5" />
               Remove
@@ -198,7 +197,7 @@ export function StbMonitoringView({
                   icon={<Thermometer aria-hidden="true" className="h-4 w-4 text-amber-500" />}
                   badge={
                     <StatusBadge
-                      label={isWarm ? "Warning" : "Nominal"}
+                      label={isWarm ? "Warning" : "Normal"}
                       tone={isWarm ? "warning" : "healthy"}
                     />
                   }

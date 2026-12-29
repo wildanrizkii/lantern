@@ -161,7 +161,6 @@ export function OverviewView({
               variant="danger"
               size="sm"
               onClick={() => setDeleteTarget(s)}
-              className="border border-red-500/30 bg-red-500/10 text-red-600 dark:text-red-400"
             >
               <Trash2 aria-hidden="true" className="h-3.5 w-3.5" />
               Remove
@@ -237,7 +236,7 @@ export function OverviewView({
                 icon={<Thermometer aria-hidden="true" className="h-4 w-4 text-amber-500" />}
                 badge={
                   <StatusBadge
-                    label={ov.soc_temp_c >= socThreshold ? "Warning" : "Nominal"}
+                    label={ov.soc_temp_c >= socThreshold ? "Warning" : "Normal"}
                     tone={ov.soc_temp_c >= socThreshold ? "warning" : "healthy"}
                   />
                 }
@@ -252,7 +251,7 @@ export function OverviewView({
                 icon={<Activity aria-hidden="true" className="h-4 w-4 text-[var(--accent)]" />}
                 badge={
                   <StatusBadge
-                    label={unackedNodeAlerts > 0 ? `${unackedNodeAlerts} alert` : "Nominal"}
+                    label={unackedNodeAlerts > 0 ? `${unackedNodeAlerts} alert` : "Normal"}
                     tone={unackedNodeAlerts > 0 ? "warning" : "healthy"}
                   />
                 }

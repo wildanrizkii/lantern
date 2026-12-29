@@ -480,6 +480,17 @@ export default function App() {
   const hddFreeBytes = localOV?.disks?.find((d) => d.mount_point === "/mnt/storage")?.free_b ?? 0;
   const socThreshold = notifSettingsQ.data?.soc_temp_threshold ?? 70;
   const onlineCount = nodesList.filter((n) => n.status === "online").length;
+  const activeDisks = activeNode?.overview?.disks ?? [];
+  const activeDiskTotal = activeDisks.reduce((acc, d) => acc + d.total_b, 0);
+  const activeDiskUsed = activeDisks.reduce((acc, d) => acc + d.used_b, 0);
+  const storageSummary =
+    activeDiskTotal > 0
+      ? {
+          usedB: activeDiskUsed,
+          totalB: activeDiskTotal,
+          percent: (activeDiskUsed / activeDiskTotal) * 100,
+        }
+      : undefined;
 
   const lastUpdated = fleetQ.dataUpdatedAt
     ? new Date(fleetQ.dataUpdatedAt).toLocaleTimeString("en-GB", {
@@ -507,6 +518,7 @@ export default function App() {
         recentNotifs={notifQ.data?.items ?? []}
         alertsUnackedCount={alertsQ.data?.unacked_count ?? 0}
         onAckAlert={(key, acknowledged) => ackAlertMutation.mutate({ key, acknowledged })}
+        storageSummary={storageSummary}
         lastUpdated={lastUpdated}
         isFetching={fleetQ.isFetching}
         isDemo={isDemo}

@@ -107,7 +107,7 @@ export function StorageView({
                     : "Check Drive"
                   : pct >= 85
                   ? "High Usage"
-                  : "Nominal"
+                  : "Normal"
               }
               tone={
                 s.is_local

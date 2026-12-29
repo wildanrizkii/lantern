@@ -115,6 +115,7 @@ export function SettingsTab({
   const [units, setUnits] = useState<string[]>(servicesConfig?.units ?? []);
   const [newUnit, setNewUnit] = useState("");
   const [savingUnits, setSavingUnits] = useState(false);
+  const [unitToDelete, setUnitToDelete] = useState<string | null>(null);
 
   // Change password state
   const [currentPw, setCurrentPw] = useState("");
@@ -380,8 +381,8 @@ export function SettingsTab({
             </div>
 
             {authEnabled && (
-              <label className="block space-y-1">
-                <span className="text-[11px] font-medium text-[var(--fg-muted)]">Current Password / PIN</span>
+              <label className="block space-y-1.5">
+                <span className="block text-[11px] font-medium text-[var(--fg-muted)]">Current Password / PIN</span>
                 <div className="relative">
                   <Input
                     type={showCurrent ? "text" : "password"}
@@ -404,8 +405,8 @@ export function SettingsTab({
             )}
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <label className="block space-y-1">
-                <span className="text-[11px] font-medium text-[var(--fg-muted)]">New Password / PIN</span>
+              <label className="block space-y-1.5">
+                <span className="block text-[11px] font-medium text-[var(--fg-muted)]">New Password / PIN</span>
                 <div className="relative">
                   <Input
                     type={showNew ? "text" : "password"}
@@ -427,8 +428,8 @@ export function SettingsTab({
                 </div>
               </label>
 
-              <label className="block space-y-1">
-                <span className="text-[11px] font-medium text-[var(--fg-muted)]">Confirm New</span>
+              <label className="block space-y-1.5">
+                <span className="block text-[11px] font-medium text-[var(--fg-muted)]">Confirm New</span>
                 <Input
                   type={showNew ? "text" : "password"}
                   value={confirmPw}
@@ -518,13 +519,13 @@ export function SettingsTab({
               <div key={u} className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface-muted)]/60 px-2.5 py-1.5">
                 <span className="truncate font-mono">{u}</span>
                 <Button
-                  variant="ghost"
+                  variant="danger"
                   size="sm"
                   disabled={savingUnits || units.length <= 1}
-                  onClick={() => persistUnits(units.filter((item) => item !== u))}
+                  onClick={() => setUnitToDelete(u)}
                   aria-label={`Remove ${u}`}
                 >
-                  <Trash2 aria-hidden="true" className="h-3.5 w-3.5 text-rose-500" />
+                  <Trash2 aria-hidden="true" className="h-3.5 w-3.5" />
                 </Button>
               </div>
             ))}
@@ -567,9 +568,9 @@ export function SettingsTab({
               Token: {telegramConfig.token_masked} · Chat ID: {telegramConfig.chat_id_masked}
             </p>
           )}
-          <form onSubmit={handleSaveTelegram} className="space-y-2.5 text-xs">
-            <label className="block space-y-1">
-              <span className="text-[11px] font-medium text-[var(--fg-muted)]">Bot Token</span>
+          <form onSubmit={handleSaveTelegram} className="space-y-3 text-xs">
+            <label className="block space-y-1.5">
+              <span className="block text-[11px] font-medium text-[var(--fg-muted)]">Bot Token</span>
               <div className="relative">
                 <Input
                   type={showTgToken ? "text" : "password"}
@@ -589,8 +590,8 @@ export function SettingsTab({
                 </button>
               </div>
             </label>
-            <label className="block space-y-1">
-              <span className="text-[11px] font-medium text-[var(--fg-muted)]">Chat ID</span>
+            <label className="block space-y-1.5">
+              <span className="block text-[11px] font-medium text-[var(--fg-muted)]">Chat ID</span>
               <Input
                 value={tgChatId}
                 onChange={(e) => setTgChatId(e.target.value)}
@@ -600,8 +601,8 @@ export function SettingsTab({
               />
             </label>
             {authEnabled && (
-              <label className="block space-y-1">
-                <span className="text-[11px] font-medium text-[var(--fg-muted)]">Confirm Password / PIN</span>
+              <label className="block space-y-1.5">
+                <span className="block text-[11px] font-medium text-[var(--fg-muted)]">Confirm Password / PIN</span>
                 <Input
                   type="password"
                   value={tgPassword}
@@ -813,6 +814,35 @@ export function SettingsTab({
           </div>
         </dl>
       </section>
+
+      <Dialog open={unitToDelete !== null} onOpenChange={(o) => !o && setUnitToDelete(null)}>
+        <DialogContent title="Remove monitored service?" className="max-w-sm">
+          <div className="space-y-4 p-4 text-xs text-[var(--fg-muted)]">
+            <p>
+              Stop monitoring <span className="font-mono text-[var(--fg)]">{unitToDelete}</span> on the Services and Overview views? The unit itself will not be stopped or removed from systemd.
+            </p>
+            <div className="flex justify-end gap-2">
+              <Button variant="secondary" size="sm" onClick={() => setUnitToDelete(null)}>
+                Cancel
+              </Button>
+              <Button
+                variant="danger"
+                size="sm"
+                disabled={savingUnits || !unitToDelete}
+                onClick={async () => {
+                  if (!unitToDelete) return;
+                  const target = unitToDelete;
+                  setUnitToDelete(null);
+                  await persistUnits(units.filter((item) => item !== target));
+                }}
+              >
+                <Trash2 aria-hidden="true" className="h-3.5 w-3.5" />
+                Remove
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={toggleDialog !== null} onOpenChange={(o) => !o && setToggleDialog(null)}>
         <DialogContent

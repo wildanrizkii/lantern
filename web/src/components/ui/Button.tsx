@@ -14,7 +14,7 @@ const buttonVariants = cva(
         ghost:
           "text-[var(--fg-muted)] hover:bg-[var(--surface-elevated)] hover:text-[var(--fg)]",
         danger:
-          "text-[var(--fg-muted)] hover:bg-red-500/10 hover:text-red-600 dark:hover:text-red-400",
+          "border border-red-500/35 bg-red-500/10 text-red-600 hover:border-red-500/50 hover:bg-red-500/20 dark:text-red-400 dark:hover:bg-red-500/20",
       },
       size: {
         sm: "min-h-[32px] gap-1.5 px-2.5 text-xs",

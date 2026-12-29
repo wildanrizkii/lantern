@@ -98,7 +98,7 @@ export function DockerView({
           icon={<Cpu aria-hidden="true" className="h-4 w-4" />}
           badge={
             <StatusBadge
-              label={summary.cpuSum < 80 ? "Nominal" : "Elevated"}
+              label={summary.cpuSum < 80 ? "Normal" : "Elevated"}
               tone={summary.cpuSum < 80 ? "healthy" : "warning"}
               dot={false}
             />

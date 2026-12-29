@@ -79,7 +79,7 @@ export function ServicesView({
           icon={<CheckCircle2 aria-hidden="true" className="h-4 w-4 text-emerald-500" />}
           badge={
             <StatusBadge
-              label={stats.activeUnits === stats.totalUnits ? "Nominal" : "Degraded"}
+              label={stats.activeUnits === stats.totalUnits ? "Normal" : "Degraded"}
               tone={stats.activeUnits === stats.totalUnits ? "healthy" : "warning"}
               dot={false}
             />

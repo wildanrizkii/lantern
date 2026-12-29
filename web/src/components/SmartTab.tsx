@@ -160,7 +160,7 @@ export function SmartTab({ smart, isFetching, authEnabled, onRefresh }: Props) {
 
         <div className="flex flex-wrap items-center gap-2">
           {activeTest ? (
-            <Button variant="danger" onClick={() => setConfirmKind("abort")} disabled={runningAction} className="border border-rose-500/40">
+            <Button variant="danger" onClick={() => setConfirmKind("abort")} disabled={runningAction}>
               <Square aria-hidden="true" className="h-3.5 w-3.5" />
               Abort Test
             </Button>

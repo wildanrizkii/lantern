@@ -220,7 +220,6 @@ export function DeleteNodeDialog({
               size="sm"
               disabled={!node || deleting}
               onClick={handleConfirm}
-              className="border border-red-500/40 bg-red-500/10 text-red-600 dark:text-red-400"
             >
               <Trash2 aria-hidden="true" className="h-3.5 w-3.5" />
               {deleting ? "Removing..." : "Remove Node"}
@@ -387,7 +386,6 @@ export function EditNodeDialog({
                       onClose();
                       onRequestDelete(node);
                     }}
-                    className="border border-red-500/35 bg-red-500/10 text-red-600 dark:text-red-400"
                   >
                     <Trash2 aria-hidden="true" className="h-3.5 w-3.5" />
                     Remove

@@ -797,3 +797,117 @@ func TestNodeRolePersistenceAndAlertNodeID(t *testing.T) {
 		t.Fatalf("expected soc_temp alert in report: %+v", rep.Active)
 	}
 }
+
+func TestProcMountsUnifiedParsing(t *testing.T) {
+	raw := `/dev/mmcblk2p2 / ext4 rw,noatime 0 0
+/dev/sda1 /mnt/storage ext4 ro,relatime 0 0
+tmpfs /run tmpfs rw,nosuid 0 0
+`
+	mounts := parseProcMounts(raw)
+	if mounts["/"].FSType != "ext4" || mounts["/"].Mode != "rw" {
+		t.Fatalf("unexpected root mount info: %+v", mounts["/"])
+	}
+	if mounts["/mnt/storage"].FSType != "ext4" || mounts["/mnt/storage"].Mode != "ro" {
+		t.Fatalf("unexpected storage mount info: %+v", mounts["/mnt/storage"])
+	}
+	if !hasMountpoint(mounts, "/mnt/storage/") {
+		t.Fatal("expected trailing slash mountpoint to match /mnt/storage")
+	}
+	if hasMountpoint(mounts, "/mnt/missing") {
+		t.Fatal("expected /mnt/missing to be absent")
+	}
+}
+
+func TestReadLastLinesBoundedTail(t *testing.T) {
+	dir := t.TempDir()
+
+	// Missing file returns empty slice.
+	if got := readLastLines(filepath.Join(dir, "missing.log"), 10); len(got) != 0 {
+		t.Fatalf("expected empty slice for missing file, got %v", got)
+	}
+
+	// Small file returns exact last N lines.
+	smallPath := filepath.Join(dir, "small.log")
+	if err := os.WriteFile(smallPath, []byte("l1\nl2\nl3\nl4\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gotSmall := readLastLines(smallPath, 2)
+	if len(gotSmall) != 2 || gotSmall[0] != "l3" || gotSmall[1] != "l4" {
+		t.Fatalf("unexpected small tail: %v", gotSmall)
+	}
+
+	// Large file > maxLogReadBytes seeks from end and drops truncated leading line.
+	bigPath := filepath.Join(dir, "big.log")
+	var b strings.Builder
+	for i := 0; i < 12000; i++ {
+		fmt.Fprintf(&b, "line-%05d %s\n", i, strings.Repeat("x", 60))
+	}
+	if err := os.WriteFile(bigPath, []byte(b.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gotBig := readLastLines(bigPath, 5)
+	if len(gotBig) != 5 {
+		t.Fatalf("expected 5 lines from large log, got %d", len(gotBig))
+	}
+	if !strings.HasPrefix(gotBig[0], "line-11995 ") || !strings.HasPrefix(gotBig[4], "line-11999 ") {
+		t.Fatalf("unexpected large log tail: first=%q last=%q", gotBig[0], gotBig[4])
+	}
+
+	// When asking for more lines than fit in the bounded tail window, first partial line must be dropped.
+	gotMany := readLastLines(bigPath, 20000)
+	if len(gotMany) == 0 || !strings.HasPrefix(gotMany[0], "line-") {
+		t.Fatalf("expected partial leading line to be dropped, got %q", gotMany[0])
+	}
+}
+
+func TestUpsertSmartHistorySkipsUnchanged(t *testing.T) {
+	base := []SmartHistoryPoint{
+		{Date: "28/12", TempC: 36, LoadCycleCount: 100, StartStopCount: 10},
+	}
+	entry := SmartHistoryPoint{Date: "29/12", TempC: 37, LoadCycleCount: 105, StartStopCount: 10}
+
+	// New date appends and reports changed.
+	hist, changed := upsertSmartHistory(base, entry, 3)
+	if !changed || len(hist) != 2 {
+		t.Fatalf("expected append changed=true len=2, got changed=%v len=%d", changed, len(hist))
+	}
+
+	// Same date with identical metrics reports unchanged.
+	hist2, changed := upsertSmartHistory(hist, entry, 3)
+	if changed || len(hist2) != 2 {
+		t.Fatalf("expected unchanged skip, got changed=%v len=%d", changed, len(hist2))
+	}
+
+	// Same date with modified temperature updates in place and reports changed.
+	hotter := entry
+	hotter.TempC = 39
+	hist3, changed := upsertSmartHistory(hist2, hotter, 3)
+	if !changed || len(hist3) != 2 || hist3[1].TempC != 39 {
+		t.Fatalf("expected in-place update to 39C, got changed=%v hist=%+v", changed, hist3)
+	}
+
+	// Enforces maxEntries cap.
+	hist4, changed := upsertSmartHistory(hist3, SmartHistoryPoint{Date: "30/12", TempC: 35}, 2)
+	if !changed || len(hist4) != 2 || hist4[0].Date != "29/12" || hist4[1].Date != "30/12" {
+		t.Fatalf("expected cap to 2 entries, got %+v", hist4)
+	}
+}
+
+func TestCollectorBackupCacheInvalidation(t *testing.T) {
+	dir := t.TempDir()
+	c := NewCollector(Config{DataDir: dir})
+	c.mu.Lock()
+	c.backupsCache = BackupReport{DBName: "cached"}
+	c.backupsExpiry = time.Now().Add(time.Minute)
+	c.mu.Unlock()
+
+	cached, ok := c.getCachedBackups(time.Now())
+	if !ok || cached.DBName != "cached" {
+		t.Fatalf("expected fresh cached backup report, got ok=%v rep=%+v", ok, cached)
+	}
+
+	c.invalidateBackupsCache()
+	if _, ok := c.getCachedBackups(time.Now()); ok {
+		t.Fatal("expected backup cache to be invalidated")
+	}
+}

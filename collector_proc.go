@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -306,23 +307,55 @@ func readSockstat() int {
 	return parseSockstat(string(b))
 }
 
-func parseMountFSTypes(content string) map[string]string {
-	out := make(map[string]string)
+type procMountInfo struct {
+	FSType string
+	Mode   string
+}
+
+func parseProcMounts(content string) map[string]procMountInfo {
+	out := make(map[string]procMountInfo)
 	for _, line := range strings.Split(content, "\n") {
 		fields := strings.Fields(line)
-		if len(fields) >= 3 {
-			out[fields[1]] = fields[2]
+		if len(fields) < 3 {
+			continue
 		}
+		info := procMountInfo{FSType: fields[2]}
+		if len(fields) >= 4 {
+			for _, opt := range strings.Split(fields[3], ",") {
+				if opt == "ro" || opt == "rw" {
+					info.Mode = opt
+					break
+				}
+			}
+		}
+		out[fields[1]] = info
 	}
 	return out
 }
 
-func readMountFSTypes() map[string]string {
+func readProcMounts() map[string]procMountInfo {
 	b, err := os.ReadFile("/proc/mounts")
 	if err != nil {
-		return map[string]string{}
+		return map[string]procMountInfo{}
 	}
-	return parseMountFSTypes(string(b))
+	return parseProcMounts(string(b))
+}
+
+func hasMountpoint(mounts map[string]procMountInfo, mountPath string) bool {
+	if mountPath == "" {
+		return false
+	}
+	_, ok := mounts[path.Clean(mountPath)]
+	return ok
+}
+
+func parseMountFSTypes(content string) map[string]string {
+	mounts := parseProcMounts(content)
+	out := make(map[string]string, len(mounts))
+	for mp, info := range mounts {
+		out[mp] = info.FSType
+	}
+	return out
 }
 
 func readCPUModel() string {
@@ -403,9 +436,7 @@ func readOSPrettyName() string {
 }
 
 func isMountpoint(path string) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	return exec.CommandContext(ctx, "mountpoint", "-q", path).Run() == nil
+	return hasMountpoint(readProcMounts(), path)
 }
 
 func isProcRunning(name string) bool {
@@ -425,6 +456,25 @@ func isProcRunning(name string) bool {
 		}
 	}
 	return false
+}
+
+const usbDriverCacheTTL = 5 * time.Minute
+
+func (c *Collector) readUSBDriverCached() string {
+	c.mu.RLock()
+	if time.Now().Before(c.usbDriverExpiry) && c.usbDriverCache != "" {
+		drv := c.usbDriverCache
+		c.mu.RUnlock()
+		return drv
+	}
+	c.mu.RUnlock()
+
+	drv := readUSBDriver()
+	c.mu.Lock()
+	c.usbDriverCache = drv
+	c.usbDriverExpiry = time.Now().Add(usbDriverCacheTTL)
+	c.mu.Unlock()
+	return drv
 }
 
 func readUSBDriver() string {
@@ -461,24 +511,7 @@ func readCPUFreqMHz() int {
 }
 
 func readMountMode(mountPoint string) string {
-	b, err := os.ReadFile("/proc/mounts")
-	if err != nil {
-		return ""
-	}
-	for _, line := range strings.Split(string(b), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) >= 4 && fields[1] == mountPoint {
-			for _, opt := range strings.Split(fields[3], ",") {
-				if opt == "ro" {
-					return "ro"
-				}
-				if opt == "rw" {
-					return "rw"
-				}
-			}
-		}
-	}
-	return ""
+	return readProcMounts()[path.Clean(mountPoint)].Mode
 }
 
 func readTrim(path string) string {

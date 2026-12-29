@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,11 +17,33 @@ import (
 	"time"
 )
 
-const backupStaleHours = 26
+const (
+	backupStaleHours = 26
+	backupsCacheTTL  = 30 * time.Second
+	maxLogReadBytes  = 512 * 1024
+)
+
+func (c *Collector) getCachedBackups(now time.Time) (BackupReport, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if now.Before(c.backupsExpiry) && !c.backupsExpiry.IsZero() {
+		return c.backupsCache, true
+	}
+	return BackupReport{}, false
+}
+
+func (c *Collector) invalidateBackupsCache() {
+	c.mu.Lock()
+	c.backupsExpiry = time.Time{}
+	c.mu.Unlock()
+}
 
 func (c *Collector) GetBackups() BackupReport {
 	if runtime.GOOS != "linux" {
 		return c.demoBackups()
+	}
+	if cached, ok := c.getCachedBackups(time.Now()); ok {
+		return cached
 	}
 	mounted := isMountpoint(c.cfg.MountPoint)
 	onCal := readOnCalendar(c.cfg.TimerPath)
@@ -89,6 +112,10 @@ func (c *Collector) GetBackups() BackupReport {
 	rep.NextRun = nextRun
 	rep.LastRun = lastRun
 	rep.VPSCheck = c.readVPSCheck()
+	c.mu.Lock()
+	c.backupsCache = rep
+	c.backupsExpiry = time.Now().Add(backupsCacheTTL)
+	c.mu.Unlock()
 	return rep
 }
 
@@ -147,6 +174,7 @@ func (c *Collector) UpdateBackupConfig(onCalendar string, dailyKeep, weeklyKeep 
 	if out, err := exec.CommandContext(ctx, "systemctl", "restart", c.cfg.TimerUnit).CombinedOutput(); err != nil {
 		return fmt.Errorf("timer restart failed: %s", strings.TrimSpace(string(out)))
 	}
+	c.invalidateBackupsCache()
 	return nil
 }
 
@@ -279,7 +307,11 @@ func (c *Collector) DeleteBackup(tier, name string) error {
 		}
 		return fmt.Errorf("forbidden path")
 	}
-	return os.Remove(realTarget)
+	if err := os.Remove(realTarget); err != nil {
+		return err
+	}
+	c.invalidateBackupsCache()
+	return nil
 }
 
 type PaginatedTelegramLogs struct {
@@ -400,12 +432,41 @@ func readTimerStatus(unit string) (active bool, nextRun, lastRun string) {
 }
 
 func readLastLines(path string, n int) []string {
-	b, err := os.ReadFile(path)
+	if n <= 0 {
+		return []string{}
+	}
+	f, err := os.Open(path)
 	if err != nil {
 		return []string{}
 	}
+	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil || info.Size() == 0 {
+		return []string{}
+	}
+
+	start := info.Size() - maxLogReadBytes
+	if start < 0 {
+		start = 0
+	}
+	if start > 0 {
+		if _, err := f.Seek(start, io.SeekStart); err != nil {
+			return []string{}
+		}
+	}
+
+	b, err := io.ReadAll(io.LimitReader(f, maxLogReadBytes))
+	if err != nil {
+		return []string{}
+	}
+
 	var lines []string
 	sc := bufio.NewScanner(bytes.NewReader(b))
+	// Skip the first line when reading mid-file so callers never see a truncated line.
+	if start > 0 && !sc.Scan() {
+		return []string{}
+	}
 	for sc.Scan() {
 		lines = append(lines, sc.Text())
 	}
@@ -424,5 +485,9 @@ func (c *Collector) TriggerBackup() error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	return exec.CommandContext(ctx, "systemctl", "start", "--no-block", c.cfg.ServiceUnit).Run()
+	if err := exec.CommandContext(ctx, "systemctl", "start", "--no-block", c.cfg.ServiceUnit).Run(); err != nil {
+		return err
+	}
+	c.invalidateBackupsCache()
+	return nil
 }

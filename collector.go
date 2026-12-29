@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -62,9 +63,13 @@ type Collector struct {
 	procExpiry     time.Time
 	netInfoCache   NetworkInfo
 	netInfoExpiry  time.Time
-	vpsCache       VPSCheck
-	vpsExpiry      time.Time
-	serviceUnits   []string
+	vpsCache        VPSCheck
+	vpsExpiry       time.Time
+	usbDriverCache  string
+	usbDriverExpiry time.Time
+	backupsCache    BackupReport
+	backupsExpiry   time.Time
+	serviceUnits    []string
 	demoOnCalendar string
 	demoDailyKeep  int
 	demoWeeklyKeep int
@@ -238,17 +243,28 @@ func (c *Collector) recordPoint() {
 			Reallocated:    ra,
 			Pending:        pd,
 		}
-		if n := len(c.smartHistory); n > 0 && c.smartHistory[n-1].Date == today {
-			c.smartHistory[n-1] = entry
-		} else {
-			c.smartHistory = append(c.smartHistory, entry)
-			if len(c.smartHistory) > 180 {
-				c.smartHistory = c.smartHistory[len(c.smartHistory)-180:]
-			}
+		var changed bool
+		c.smartHistory, changed = upsertSmartHistory(c.smartHistory, entry, 180)
+		if changed {
+			c.saveJSONFileLocked(c.smartHistoryPath(), c.smartHistory)
 		}
-		c.saveJSONFileLocked(c.smartHistoryPath(), c.smartHistory)
 	}
 	c.mu.Unlock()
+}
+
+func upsertSmartHistory(hist []SmartHistoryPoint, entry SmartHistoryPoint, maxEntries int) ([]SmartHistoryPoint, bool) {
+	if n := len(hist); n > 0 && hist[n-1].Date == entry.Date {
+		if hist[n-1] == entry {
+			return hist, false
+		}
+		hist[n-1] = entry
+		return hist, true
+	}
+	hist = append(hist, entry)
+	if maxEntries > 0 && len(hist) > maxEntries {
+		hist = hist[len(hist)-maxEntries:]
+	}
+	return hist, true
 }
 
 const (
@@ -328,15 +344,16 @@ func (c *Collector) GetOverview() SystemOverview {
 	cpuPct, corePcts := c.readCPUStats()
 	rx, tx := c.readNetRates()
 	dRead, dWrite := c.readDiskIORates("sda")
-	hddMounted := isMountpoint(c.cfg.MountPoint)
-	mountFS := readMountFSTypes()
+	mounts := readProcMounts()
+	cleanMount := path.Clean(c.cfg.MountPoint)
+	hddMounted := hasMountpoint(mounts, cleanMount)
 
 	rootDisk := readDiskStat("eMMC Root", "/", "/dev/mmcblk2p2")
-	rootDisk.FSType = mountFS["/"]
+	rootDisk.FSType = mounts["/"].FSType
 	disks := []DiskInfo{rootDisk}
 	if hddMounted {
 		hddDisk := readDiskStat("HDD Storage", c.cfg.MountPoint, "/dev/sda1")
-		hddDisk.FSType = mountFS[c.cfg.MountPoint]
+		hddDisk.FSType = mounts[cleanMount].FSType
 		disks = append(disks, hddDisk)
 	}
 
@@ -374,8 +391,8 @@ func (c *Collector) GetOverview() SystemOverview {
 		NetworkInfo:   c.readNetworkInfo(),
 		LazyInitRun:   isProcRunning("ext4lazyinit"),
 		HDDMounted:    hddMounted,
-		HDDMountMode:  readMountMode(c.cfg.MountPoint),
-		USBDriver:     readUSBDriver(),
+		HDDMountMode:  mounts[cleanMount].Mode,
+		USBDriver:     c.readUSBDriverCached(),
 		USBWatchdog:   c.readUSBWatchdog(),
 	}
 }

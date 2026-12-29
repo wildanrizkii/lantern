@@ -318,17 +318,27 @@ export default function App() {
     refetchInterval: refreshMs ? Math.max(refreshMs * 2, 15000) : false,
   });
 
+  const needsSmart = tab === "smart" || tab === "storage" || tab === "stb";
+  const needsBackups =
+    tab === "backups" ||
+    tab === "overview" ||
+    tab === "network" ||
+    tab === "storage" ||
+    tab === "services";
+  const needsAudit = tab === "audit" || tab === "alerts";
+  const needsNotifPanel = tab === "alerts" || tab === "backups";
+
   const smartQ = useQuery({
     queryKey: ["smart"],
     queryFn: ({ signal }) => fetchJSON<SmartReport>("/api/smart", signal),
-    enabled: canFetch,
+    enabled: canFetch && needsSmart,
     refetchInterval: refreshMs ? 60000 : false,
   });
 
   const backupsQ = useQuery({
     queryKey: ["backups"],
     queryFn: ({ signal }) => fetchJSON<BackupReport>("/api/backups", signal),
-    enabled: canFetch,
+    enabled: canFetch && needsBackups,
     refetchInterval: refreshMs ? 30000 : false,
   });
 
@@ -338,7 +348,7 @@ export default function App() {
       fetchJSON<PaginatedResult<TelegramLogEntry>>(`/api/notifications?page=${notifPage}&limit=8`, signal),
     enabled: canFetch,
     placeholderData: keepPreviousData,
-    refetchInterval: refreshMs ? 30000 : false,
+    refetchInterval: refreshMs ? (needsNotifPanel ? 30000 : 60000) : false,
   });
 
   const notifSettingsQ = useQuery({
@@ -373,7 +383,7 @@ export default function App() {
     queryKey: ["audit", auditPage],
     queryFn: ({ signal }) =>
       fetchJSON<PaginatedResult<AuditEntry>>(`/api/audit?page=${auditPage}&limit=15`, signal),
-    enabled: canFetch,
+    enabled: canFetch && needsAudit,
     placeholderData: keepPreviousData,
     refetchInterval: refreshMs ? 30000 : false,
   });

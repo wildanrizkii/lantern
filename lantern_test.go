@@ -939,3 +939,108 @@ func TestCollectorBackupCacheInvalidation(t *testing.T) {
 		t.Fatal("expected backup cache to be invalidated")
 	}
 }
+
+func TestCollectorBufferedHistoryFlush(t *testing.T) {
+	dir := t.TempDir()
+	c := NewCollector(Config{DataDir: dir})
+	c.historyFlushInterval = 15 * time.Minute
+	before := len(c.GetHistory("24h"))
+
+	c.recordPoint()
+	if got := len(c.GetHistory("24h")); got != before+1 {
+		t.Fatalf("expected %d in-memory history points, got %d", before+1, got)
+	}
+	if _, err := os.Stat(c.historyPath()); !os.IsNotExist(err) {
+		t.Fatalf("expected metrics-history.json not to be written immediately, stat err=%v", err)
+	}
+
+	c.FlushHistory()
+	b, err := os.ReadFile(c.historyPath())
+	if err != nil {
+		t.Fatalf("expected FlushHistory to persist metrics-history.json: %v", err)
+	}
+	var pts []HistoryPoint
+	if err := json.Unmarshal(b, &pts); err != nil || len(pts) != before+1 {
+		t.Fatalf("expected %d persisted points, got len=%d err=%v", before+1, len(pts), err)
+	}
+
+	// Second FlushHistory while clean should not touch the file.
+	if err := os.Remove(c.historyPath()); err != nil {
+		t.Fatal(err)
+	}
+	c.FlushHistory()
+	if _, err := os.Stat(c.historyPath()); !os.IsNotExist(err) {
+		t.Fatalf("expected clean FlushHistory to skip disk write, stat err=%v", err)
+	}
+
+	// Once flush interval elapses, recordPoint persists automatically.
+	c.mu.Lock()
+	c.lastHistoryFlush = time.Now().Add(-16 * time.Minute)
+	c.mu.Unlock()
+	c.recordPoint()
+	b2, err := os.ReadFile(c.historyPath())
+	if err != nil {
+		t.Fatalf("expected recordPoint after flush interval to persist: %v", err)
+	}
+	pts = nil
+	if err := json.Unmarshal(b2, &pts); err != nil || len(pts) != before+2 {
+		t.Fatalf("expected %d persisted points after interval flush, got len=%d err=%v", before+2, len(pts), err)
+	}
+}
+
+func TestNodeStoreBufferedHistoryFlush(t *testing.T) {
+	dir := t.TempDir()
+	s := NewNodeStore(dir)
+	s.historyFlushInterval = 15 * time.Minute
+
+	_, token, err := s.CreateNodeWithRole("vps-flush", "VPS Flush", "vps")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ov := SystemOverview{Hostname: "vps-flush", CPUPercent: 22.5, MemTotalB: 1024, MemUsedB: 512}
+	if err := s.VerifyAndIngest("vps-flush", token, ov); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(s.nodeHistoryPath("vps-flush")); !os.IsNotExist(err) {
+		t.Fatalf("expected node history not to be written immediately, stat err=%v", err)
+	}
+	if pts := s.GetHistory("vps-flush", "24h"); len(pts) != 1 {
+		t.Fatalf("expected 1 in-memory node history point, got %d", len(pts))
+	}
+
+	s.FlushHistories()
+	b, err := os.ReadFile(s.nodeHistoryPath("vps-flush"))
+	if err != nil {
+		t.Fatalf("expected FlushHistories to persist node history: %v", err)
+	}
+	var pts []HistoryPoint
+	if err := json.Unmarshal(b, &pts); err != nil || len(pts) != 1 {
+		t.Fatalf("expected 1 persisted node point, got len=%d err=%v", len(pts), err)
+	}
+
+	// Clean FlushHistories should skip disk writes.
+	if err := os.Remove(s.nodeHistoryPath("vps-flush")); err != nil {
+		t.Fatal(err)
+	}
+	s.FlushHistories()
+	if _, err := os.Stat(s.nodeHistoryPath("vps-flush")); !os.IsNotExist(err) {
+		t.Fatalf("expected clean FlushHistories to skip disk write, stat err=%v", err)
+	}
+
+	// Simulate elapsed time for both 45s append gate and 15m flush gate.
+	s.mu.Lock()
+	s.histories["vps-flush"][0].TS = time.Now().Add(-60 * time.Second).Unix()
+	s.lastHistoryFlush["vps-flush"] = time.Now().Add(-16 * time.Minute)
+	s.mu.Unlock()
+	if err := s.VerifyAndIngest("vps-flush", token, ov); err != nil {
+		t.Fatal(err)
+	}
+	b2, err := os.ReadFile(s.nodeHistoryPath("vps-flush"))
+	if err != nil {
+		t.Fatalf("expected VerifyAndIngest after flush interval to persist: %v", err)
+	}
+	pts = nil
+	if err := json.Unmarshal(b2, &pts); err != nil || len(pts) != 2 {
+		t.Fatalf("expected 2 persisted node points after interval flush, got len=%d err=%v", len(pts), err)
+	}
+}

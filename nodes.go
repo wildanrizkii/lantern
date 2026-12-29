@@ -66,20 +66,26 @@ type NodeStore struct {
 	nodes       map[string]*NodeRecord
 	snapshots   map[string]SystemOverview
 	lastSeen    map[string]time.Time
-	histories   map[string][]HistoryPoint
-	histories7d map[string][]HistoryPoint
+	histories            map[string][]HistoryPoint
+	histories7d          map[string][]HistoryPoint
+	historyDirty         map[string]bool
+	lastHistoryFlush     map[string]time.Time
+	historyFlushInterval time.Duration
 }
 
 func NewNodeStore(dataDir string) *NodeStore {
 	s := &NodeStore{
-		dataDir:     dataDir,
-		nodesPath:   filepath.Join(dataDir, "nodes.json"),
-		localPath:   filepath.Join(dataDir, "local-node.json"),
-		nodes:       make(map[string]*NodeRecord),
-		snapshots:   make(map[string]SystemOverview),
-		lastSeen:    make(map[string]time.Time),
-		histories:   make(map[string][]HistoryPoint),
-		histories7d: make(map[string][]HistoryPoint),
+		dataDir:              dataDir,
+		nodesPath:            filepath.Join(dataDir, "nodes.json"),
+		localPath:            filepath.Join(dataDir, "local-node.json"),
+		nodes:                make(map[string]*NodeRecord),
+		snapshots:            make(map[string]SystemOverview),
+		lastSeen:             make(map[string]time.Time),
+		histories:            make(map[string][]HistoryPoint),
+		histories7d:          make(map[string][]HistoryPoint),
+		historyDirty:         make(map[string]bool),
+		lastHistoryFlush:     make(map[string]time.Time),
+		historyFlushInterval: defaultHistoryFlushInterval,
 	}
 	s.loadNodes()
 	return s
@@ -387,6 +393,8 @@ func (s *NodeStore) DeleteNode(id string) error {
 	delete(s.lastSeen, id)
 	delete(s.histories, id)
 	delete(s.histories7d, id)
+	delete(s.historyDirty, id)
+	delete(s.lastHistoryFlush, id)
 	_ = os.Remove(s.nodeHistoryPath(id))
 	_ = os.Remove(s.nodeHistory7dPath(id))
 	return s.saveNodesLocked()
@@ -443,7 +451,19 @@ func (s *NodeStore) VerifyAndIngest(nodeID, bearerToken string, ov SystemOvervie
 			pts = pts[len(pts)-1440:]
 		}
 		s.histories[nodeID] = pts
-		s.saveNodeHistoryLocked(nodeID)
+		s.historyDirty[nodeID] = true
+		if s.lastHistoryFlush[nodeID].IsZero() {
+			s.lastHistoryFlush[nodeID] = now
+		}
+		interval := s.historyFlushInterval
+		if interval <= 0 {
+			interval = defaultHistoryFlushInterval
+		}
+		if now.Sub(s.lastHistoryFlush[nodeID]) >= interval {
+			s.saveNodeHistoryLocked(nodeID)
+			s.historyDirty[nodeID] = false
+			s.lastHistoryFlush[nodeID] = now
+		}
 
 		pts7d := s.histories7d[nodeID]
 		if len(pts7d) == 0 || now.Unix()-pts7d[len(pts7d)-1].TS >= history7dIntervalSec {
@@ -458,6 +478,20 @@ func (s *NodeStore) VerifyAndIngest(nodeID, bearerToken string, ov SystemOvervie
 		}
 	}
 	return nil
+}
+
+func (s *NodeStore) FlushHistories() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now()
+	for id, dirty := range s.historyDirty {
+		if !dirty {
+			continue
+		}
+		s.saveNodeHistoryLocked(id)
+		s.historyDirty[id] = false
+		s.lastHistoryFlush[id] = now
+	}
 }
 
 func (s *NodeStore) ListNodes(localOV SystemOverview) []NodeSummary {

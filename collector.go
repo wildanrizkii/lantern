@@ -48,9 +48,12 @@ type Collector struct {
 	hasDiskIO      bool
 	lastDiskRead   float64
 	lastDiskWrite  float64
-	history        []HistoryPoint
-	history7d      []HistoryPoint
-	smartHistory   []SmartHistoryPoint
+	history              []HistoryPoint
+	history7d            []HistoryPoint
+	smartHistory         []SmartHistoryPoint
+	historyDirty         bool
+	lastHistoryFlush     time.Time
+	historyFlushInterval time.Duration
 	smartCache     SmartReport
 	smartExpiry    time.Time
 	watchdogCache  USBWatchdog
@@ -85,19 +88,22 @@ var (
 
 func NewCollector(cfg Config) *Collector {
 	c := &Collector{
-		cfg:            cfg,
-		cpuModel:       readCPUModel(),
-		demoOnCalendar: "*-*-* 00,12,18:00:00",
-		demoDailyKeep:  cfg.DailyKeep,
-		demoWeeklyKeep: cfg.WeeklyKeep,
-		demoDeleted:    make(map[string]bool),
-		demoContainers: make(map[string]string),
+		cfg:                  cfg,
+		cpuModel:             readCPUModel(),
+		historyFlushInterval: defaultHistoryFlushInterval,
+		demoOnCalendar:       "*-*-* 00,12,18:00:00",
+		demoDailyKeep:        cfg.DailyKeep,
+		demoWeeklyKeep:       cfg.WeeklyKeep,
+		demoDeleted:          make(map[string]bool),
+		demoContainers:       make(map[string]string),
 	}
 	c.loadHistory()
 	c.loadSmartHistory()
 	c.loadServiceUnits()
 	return c
 }
+
+const defaultHistoryFlushInterval = 15 * time.Minute
 
 func (c *Collector) historyPath() string {
 	return filepath.Join(c.cfg.DataDir, "metrics-history.json")
@@ -179,11 +185,23 @@ func (c *Collector) Start(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
+			c.FlushHistory()
 			return
 		case <-ticker.C:
 			c.recordPoint()
 		}
 	}
+}
+
+func (c *Collector) FlushHistory() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.historyDirty {
+		return
+	}
+	c.saveJSONFileLocked(c.historyPath(), c.history)
+	c.historyDirty = false
+	c.lastHistoryFlush = time.Now()
 }
 
 func (c *Collector) recordPoint() {
@@ -212,7 +230,19 @@ func (c *Collector) recordPoint() {
 	if len(c.history) > 1440 {
 		c.history = c.history[len(c.history)-1440:]
 	}
-	c.saveJSONFileLocked(c.historyPath(), c.history)
+	c.historyDirty = true
+	if c.lastHistoryFlush.IsZero() {
+		c.lastHistoryFlush = now
+	}
+	interval := c.historyFlushInterval
+	if interval <= 0 {
+		interval = defaultHistoryFlushInterval
+	}
+	if now.Sub(c.lastHistoryFlush) >= interval {
+		c.saveJSONFileLocked(c.historyPath(), c.history)
+		c.historyDirty = false
+		c.lastHistoryFlush = now
+	}
 
 	pt7d := pt
 	pt7d.Time = now.Format("02/01 15:04")

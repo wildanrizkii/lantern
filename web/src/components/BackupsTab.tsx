@@ -683,7 +683,7 @@ function SummaryTile({
   icon?: React.ReactNode;
 }) {
   return (
-    <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 transition-colors hover:border-[var(--border-strong)]">
+    <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 hover:border-[var(--border-strong)]">
       <div className="flex items-center justify-between gap-1 text-xs font-medium text-[var(--fg-muted)]">
         <span>{label}</span>
         {icon}

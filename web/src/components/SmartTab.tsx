@@ -435,7 +435,7 @@ export function SmartTab({ smart, isFetching, authEnabled, onRefresh }: Props) {
 
 function StatTile({ label, value, note }: { label: string; value: string; note: string }) {
   return (
-    <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 transition-colors hover:border-[var(--border-strong)]">
+    <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 hover:border-[var(--border-strong)]">
       <div className="text-xs font-medium text-[var(--fg-muted)]">{label}</div>
       <div className="mt-1.5 font-mono text-2xl font-semibold tracking-tight tabular-nums">{value}</div>
       <div className="mt-1.5 text-xs text-[var(--fg-muted)]">{note}</div>

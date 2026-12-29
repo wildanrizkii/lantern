@@ -208,7 +208,7 @@ export function ServersView({
                 const nodeRole = s.role ?? (s.is_local ? "stb" : "vps");
 
                 return (
-                  <tr key={s.id} className="transition-colors hover:bg-[var(--surface-elevated)]/40">
+                  <tr key={s.id} className="hover:bg-[var(--surface-elevated)]/40">
                     <td className="py-2.5 pr-3">
                       <div className="flex items-center gap-1.5">
                         <span className="font-semibold text-[var(--fg)]">{s.name}</span>

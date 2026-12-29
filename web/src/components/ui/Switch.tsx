@@ -17,7 +17,7 @@ export function Switch({ checked, onCheckedChange, ariaLabel, disabled }: Switch
       disabled={disabled}
       onClick={() => onCheckedChange(!checked)}
       className={cn(
-        "relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors outline-none",
+        "relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border outline-none",
         "focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--surface)]",
         "disabled:cursor-not-allowed disabled:opacity-50",
         checked
@@ -29,7 +29,7 @@ export function Switch({ checked, onCheckedChange, ariaLabel, disabled }: Switch
         aria-hidden="true"
         className={cn(
           "pointer-events-none block h-4 w-4 rounded-full shadow-sm transition-transform",
-          checked ? "translate-x-5.5 bg-[var(--accent-fg)]" : "translate-x-0.5 bg-[var(--fg-muted)]"
+          checked ? "translate-x-[23px] bg-[var(--accent-fg)]" : "translate-x-[3px] bg-[var(--fg-muted)]"
         )}
       />
     </button>

@@ -167,7 +167,7 @@ export function StorageView({
                   ? "Warning"
                   : "Healthy";
                 return (
-                  <tr key={d.id} className="transition-colors hover:bg-[var(--surface-elevated)]/40">
+                  <tr key={d.id} className="hover:bg-[var(--surface-elevated)]/40">
                     <td className="py-2.5 pr-3">
                       <div className="font-mono font-medium text-[var(--fg)]">{d.device}</div>
                       <div className="text-[11px] text-[var(--fg-muted)]">{d.label}</div>

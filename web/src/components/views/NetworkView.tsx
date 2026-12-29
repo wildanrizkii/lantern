@@ -155,7 +155,7 @@ export function NetworkView({
               </thead>
               <tbody className="divide-y divide-[var(--border)]">
                 {rows.map((r) => (
-                  <tr key={r.id} className="transition-colors hover:bg-[var(--surface-elevated)]/40">
+                  <tr key={r.id} className="hover:bg-[var(--surface-elevated)]/40">
                     <td className="py-2.5 pr-3">
                       <div className="font-mono font-medium text-[var(--fg)]">{r.iface}</div>
                       <div className="text-[11px] text-[var(--fg-muted)]">
@@ -184,7 +184,7 @@ export function NetworkView({
                   </tr>
                 ))}
                 {vps && vps.host && vps.host !== ":" && (
-                  <tr className="transition-colors hover:bg-[var(--surface-elevated)]/40">
+                  <tr className="hover:bg-[var(--surface-elevated)]/40">
                     <td className="py-2.5 pr-3">
                       <div className="font-mono font-medium text-[var(--fg)]">vps-backup · TCP</div>
                       <div className="text-[11px] text-[var(--fg-muted)]">Scheduled PostgreSQL backup target</div>

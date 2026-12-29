@@ -220,7 +220,7 @@ export function DockerFleetPanel({ fleet, authEnabled, onRefresh, compact = fals
                 return (
                   <tr
                     key={`${c.nodeId}:${c.name}`}
-                    className="transition-colors hover:bg-[var(--surface-elevated)]/40"
+                    className="hover:bg-[var(--surface-elevated)]/40"
                   >
                     <td className="py-2.5 pr-3">
                       <div className="font-mono font-medium text-[var(--fg)]">{c.name}</div>

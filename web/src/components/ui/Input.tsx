@@ -8,7 +8,7 @@ export interface InputProps extends InputHTMLAttributes<HTMLInputElement> {
 export const Input = forwardRef<HTMLInputElement, InputProps>(
   function Input({ className, icon, type = "text", ...props }, ref) {
     const base = cn(
-      "min-h-[36px] w-full rounded-lg border border-[var(--border)] bg-[var(--surface-muted)] px-3 text-xs text-[var(--fg)] shadow-xs transition-colors outline-none",
+      "min-h-[36px] w-full rounded-lg border border-[var(--border)] bg-[var(--surface-muted)] px-3 text-xs text-[var(--fg)] shadow-xs outline-none",
       "placeholder:text-[var(--fg-muted)]",
       "focus-visible:border-[var(--accent)] focus-visible:ring-2 focus-visible:ring-[var(--accent)]/25",
       "disabled:cursor-not-allowed disabled:opacity-50",

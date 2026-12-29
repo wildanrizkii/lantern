@@ -96,7 +96,7 @@ export function Select({
           }
         }}
         className={cn(
-          "inline-flex min-h-[36px] touch-manipulation items-center justify-between gap-2 rounded-md px-2.5 text-xs font-medium leading-none outline-none transition-colors",
+          "inline-flex min-h-[36px] touch-manipulation items-center justify-between gap-2 rounded-md px-2.5 text-xs font-medium leading-none outline-none",
           "focus-visible:ring-2 focus-visible:ring-[var(--accent)]",
           "disabled:cursor-not-allowed disabled:opacity-50",
           variant === "ghost"
@@ -139,7 +139,7 @@ export function Select({
                 key={opt.value}
                 value={opt.value}
                 className={cn(
-                  "relative flex cursor-pointer select-none items-center gap-1.5 rounded-md py-1.5 pl-7 pr-3 text-xs font-medium outline-none transition-colors",
+                  "relative flex cursor-pointer select-none items-center gap-1.5 rounded-md py-1.5 pl-7 pr-3 text-xs font-medium outline-none",
                   "data-[highlighted]:bg-[var(--surface-muted)] data-[highlighted]:text-[var(--fg)]",
                   "data-[state=checked]:text-[var(--accent)]"
                 )}

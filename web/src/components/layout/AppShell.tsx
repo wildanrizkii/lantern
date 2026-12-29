@@ -33,27 +33,36 @@ import { Skeleton } from "../ui/Skeleton";
 
 export type RefreshMs = 0 | 5000 | 15000 | 30000;
 
+type NavGroup = "Infrastructure" | "Resources" | "Data & Health" | "System";
+
 interface NavDef {
   id: NavTab;
   label: string;
-  group: "Infrastructure" | "Data & Security";
+  group: NavGroup;
   icon: typeof LayoutGrid;
 }
+
+const NAV_GROUPS: readonly NavGroup[] = [
+  "Infrastructure",
+  "Resources",
+  "Data & Health",
+  "System",
+];
 
 export const SIDEBAR_NAV: readonly NavDef[] = [
   { id: "overview", label: "Overview", group: "Infrastructure", icon: LayoutGrid },
   { id: "servers", label: "Servers", group: "Infrastructure", icon: Server },
   { id: "vps", label: "VPS Monitoring", group: "Infrastructure", icon: Cloud },
   { id: "stb", label: "STB Monitoring", group: "Infrastructure", icon: Cpu },
-  { id: "network", label: "Network", group: "Infrastructure", icon: Network },
-  { id: "storage", label: "Storage", group: "Infrastructure", icon: HardDrive },
-  { id: "docker", label: "Docker Containers", group: "Infrastructure", icon: Container },
-  { id: "services", label: "Services", group: "Infrastructure", icon: Activity },
-  { id: "alerts", label: "Alerts & Events", group: "Infrastructure", icon: Bell },
-  { id: "settings", label: "Settings", group: "Infrastructure", icon: Settings },
-  { id: "backups", label: "Backups", group: "Data & Security", icon: Database },
-  { id: "smart", label: "SMART Health", group: "Data & Security", icon: Disc3 },
-  { id: "audit", label: "Audit Log", group: "Data & Security", icon: Shield },
+  { id: "network", label: "Network", group: "Resources", icon: Network },
+  { id: "storage", label: "Storage", group: "Resources", icon: HardDrive },
+  { id: "docker", label: "Docker Containers", group: "Resources", icon: Container },
+  { id: "services", label: "Services", group: "Resources", icon: Activity },
+  { id: "backups", label: "Backups", group: "Data & Health", icon: Database },
+  { id: "smart", label: "SMART Health", group: "Data & Health", icon: Disc3 },
+  { id: "alerts", label: "Alerts & Events", group: "System", icon: Bell },
+  { id: "audit", label: "Audit Log", group: "System", icon: Shield },
+  { id: "settings", label: "Settings", group: "System", icon: Settings },
 ];
 
 const REFRESH_OPTIONS = [
@@ -164,9 +173,6 @@ export function AppShell({
   const allOnline = onlineCount === totalNodes;
   const activeNodeObj = nodes.find((n) => n.id === selectedNode) ?? nodes[0];
 
-  const primaryItems = SIDEBAR_NAV.filter((n) => n.group === "Infrastructure");
-  const secondaryItems = SIDEBAR_NAV.filter((n) => n.group === "Data & Security");
-
   const handleSelect = (tab: NavTab) => {
     onTabChange(tab);
     setMobileOpen(false);
@@ -206,18 +212,18 @@ export function AppShell({
                   : undefined
               }
               aria-current={active ? "page" : undefined}
-              className={`group relative flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] font-medium transition-[background-color,color] duration-120 ease-out ${
+              className={`group relative flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-[13px] ${
                 isCompact ? "justify-center px-0" : ""
               } ${
                 active
-                  ? "bg-[var(--surface-elevated)] text-[var(--fg)] ring-1 ring-[var(--border)]"
-                  : "text-[var(--fg-muted)] hover:bg-[var(--surface-elevated)]/60 hover:text-[var(--fg)]"
+                  ? "bg-[var(--accent)] font-medium text-[var(--accent-fg)]"
+                  : "font-medium text-[var(--fg-muted)] hover:bg-[var(--surface-elevated)] hover:text-[var(--fg)]"
               }`}
             >
               <Icon
                 aria-hidden="true"
                 className={`h-4 w-4 shrink-0 ${
-                  active ? "text-[var(--accent)]" : "text-[var(--fg-muted)] group-hover:text-[var(--fg)]"
+                  active ? "text-[var(--accent-fg)]" : "text-[var(--fg-muted)] group-hover:text-[var(--fg)]"
                 }`}
               />
               {!isCompact && <span className="min-w-0 flex-1 truncate text-left">{item.label}</span>}
@@ -225,10 +231,18 @@ export function AppShell({
                 (isCompact ? (
                   <span
                     aria-hidden="true"
-                    className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-amber-500"
+                    className={`absolute right-1.5 top-1.5 h-2 w-2 rounded-full ${
+                      active ? "bg-[var(--accent-fg)]" : "bg-amber-500"
+                    }`}
                   />
                 ) : (
-                  <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-amber-500/20 px-1.5 font-mono text-[11px] font-semibold text-amber-600 tabular-nums dark:text-amber-400">
+                  <span
+                    className={`inline-flex h-5 min-w-[20px] items-center justify-center rounded-full px-1.5 font-mono text-[11px] font-semibold tabular-nums ${
+                      active
+                        ? "bg-white/20 text-[var(--accent-fg)]"
+                        : "bg-amber-500/20 text-amber-600 dark:text-amber-400"
+                    }`}
+                  >
                     {alertsUnackedCount}
                   </span>
                 ))}
@@ -249,12 +263,10 @@ export function AppShell({
         <button
           type="button"
           onClick={() => handleSelect("overview")}
-          className="flex min-w-0 items-center gap-2.5 text-left"
+          className="flex min-w-0 items-center gap-1.5 text-left"
           aria-label="Go to Overview"
         >
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--surface-elevated)] text-[var(--accent)]">
-            <LanternLogo className="h-4.5 w-4.5" />
-          </div>
+          <LanternLogo className="h-6 w-6 shrink-0 text-[var(--accent)]" />
           {!isCompact && (
             <div className="min-w-0">
               <div className="truncate text-sm font-semibold leading-tight tracking-tight text-[var(--fg)]">
@@ -292,21 +304,20 @@ export function AppShell({
         )}
       </div>
 
-      <nav aria-label="Sidebar navigation" className="flex-1 overflow-y-auto px-2.5 py-3">
-        {!isCompact && (
-          <div className="mb-1.5 px-2.5 text-[11px] font-medium text-[var(--fg-muted)]">
-            Infrastructure
-          </div>
-        )}
-        {renderNavList(primaryItems, isCompact)}
-
-        <div className="my-3 border-t border-[var(--border)]" />
-        {!isCompact && (
-          <div className="mb-1.5 px-2.5 text-[11px] font-medium text-[var(--fg-muted)]">
-            Data &amp; Security
-          </div>
-        )}
-        {renderNavList(secondaryItems, isCompact)}
+      <nav aria-label="Sidebar navigation" className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2.5 py-3">
+        {NAV_GROUPS.map((group, idx) => {
+          const items = SIDEBAR_NAV.filter((n) => n.group === group);
+          return (
+            <div key={group} className={idx > 0 ? "mt-4" : undefined}>
+              {!isCompact && (
+                <div className="mb-1.5 px-2.5 text-[11px] font-medium text-[var(--fg-muted)]">
+                  {group}
+                </div>
+              )}
+              {renderNavList(items, isCompact)}
+            </div>
+          );
+        })}
       </nav>
 
       <div className="shrink-0 p-2.5">
@@ -338,7 +349,7 @@ export function AppShell({
           <button
             type="button"
             onClick={() => handleSelect("storage")}
-            className="block w-full rounded-lg px-2.5 py-2 text-left transition-colors duration-120 hover:bg-[var(--surface-elevated)]/60"
+            className="block w-full rounded-lg px-2.5 py-2 text-left hover:bg-[var(--surface-elevated)]/60"
             title="Open Storage"
           >
             <div className="flex h-4 items-center justify-between gap-2 text-xs leading-4">
@@ -393,11 +404,17 @@ export function AppShell({
     <div className="flex min-h-dvh w-full bg-[var(--bg)] text-[var(--fg)]">
       {/* Desktop persistent sidebar */}
       <aside
-        className={`hidden shrink-0 border-r border-[var(--border)] transition-[width] duration-200 ease-out lg:block ${
+        className={`hidden shrink-0 transition-[width] duration-200 ease-out lg:block ${
           collapsed ? "w-[68px]" : "w-[240px]"
         }`}
       >
-        <div className="sticky top-0 h-dvh">{sidebarContent(collapsed)}</div>
+        <div
+          className={`fixed inset-y-0 left-0 z-30 flex flex-col border-r border-[var(--border)] bg-[var(--surface)] transition-[width] duration-200 ease-out ${
+            collapsed ? "w-[68px]" : "w-[240px]"
+          }`}
+        >
+          {sidebarContent(collapsed)}
+        </div>
       </aside>
 
       {/* Mobile slide-over drawer */}
@@ -407,7 +424,7 @@ export function AppShell({
             className="fixed inset-0 bg-black/70 backdrop-blur-[2px]"
             onClick={() => setMobileOpen(false)}
           />
-          <div className="relative z-10 w-[260px] max-w-[85vw] border-r border-[var(--border)] shadow-2xl">
+          <div className="relative z-10 h-dvh w-[260px] max-w-[85vw] border-r border-[var(--border)] shadow-2xl">
             {sidebarContent(false, true)}
           </div>
         </div>
@@ -461,7 +478,7 @@ export function AppShell({
               <button
                 type="button"
                 onClick={() => onTabChange("servers")}
-                className="hidden items-center gap-1.5 rounded-md px-2 py-1 font-mono text-[11px] font-medium text-[var(--fg-muted)] tabular-nums transition-colors hover:bg-[var(--surface-elevated)] hover:text-[var(--fg)] xl:inline-flex"
+                className="hidden items-center gap-1.5 rounded-md px-2 py-1 font-mono text-[11px] font-medium text-[var(--fg-muted)] tabular-nums hover:bg-[var(--surface-elevated)] hover:text-[var(--fg)] xl:inline-flex"
                 title="Open Server Inventory"
               >
                 <span

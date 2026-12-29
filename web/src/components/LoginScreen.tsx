@@ -49,9 +49,7 @@ export function LoginScreen({ onSuccess }: Props) {
     <div className="flex min-h-dvh items-center justify-center bg-[var(--bg)] px-4 py-6 text-[var(--fg)]">
       <div className="w-full max-w-sm rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
         <div className="mb-6 flex flex-col items-center text-center">
-          <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--surface-elevated)] text-[var(--accent)]">
-            <LanternLogo className="h-7 w-7" />
-          </div>
+          <LanternLogo className="mb-3 h-9 w-9 text-[var(--accent)]" />
           <h1
             style={{ fontFamily: '"Bahnschrift", "Inter", system-ui, sans-serif' }}
             className="text-2xl font-semibold tracking-[0.04em] text-[var(--fg)]"

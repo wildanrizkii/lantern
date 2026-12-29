@@ -82,7 +82,7 @@ export function AnimatedTabs<T extends string>({
               role="tab"
               aria-selected={active}
               onClick={() => onChange(item.value)}
-              className={`inline-flex shrink-0 items-center gap-2 px-3 text-sm font-medium transition-colors ${
+              className={`inline-flex shrink-0 items-center gap-2 px-3 text-sm font-medium ${
                 size === "md" ? "min-h-[44px] md:min-h-[56px]" : "min-h-[40px]"
               } ${
                 active
@@ -142,7 +142,7 @@ export function AnimatedTabs<T extends string>({
             role="tab"
             aria-selected={active}
             onClick={() => onChange(item.value)}
-            className={`relative z-10 inline-flex shrink-0 items-center gap-1.5 rounded-md px-3 font-medium transition-colors ${
+            className={`relative z-10 inline-flex shrink-0 items-center gap-1.5 rounded-md px-3 font-medium ${
               size === "md" ? "min-h-[36px] text-sm" : "min-h-[30px] text-xs"
             } ${
               active

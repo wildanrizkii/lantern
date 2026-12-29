@@ -7,6 +7,7 @@ import {
   KeyRound,
   LogOut,
   Moon,
+  Pencil,
   Plus,
   RotateCcw,
   Send,
@@ -110,6 +111,7 @@ export function SettingsTab({
   const [tgPassword, setTgPassword] = useState("");
   const [showTgToken, setShowTgToken] = useState(false);
   const [savingTg, setSavingTg] = useState(false);
+  const [editTgOpen, setEditTgOpen] = useState(false);
 
   // Core services config state
   const [units, setUnits] = useState<string[]>(servicesConfig?.units ?? []);
@@ -207,6 +209,8 @@ export function SettingsTab({
       setTgToken("");
       setTgChatId("");
       setTgPassword("");
+      setShowTgToken(false);
+      setEditTgOpen(false);
       toast.success("Telegram credentials updated.");
       onNotifChanged();
     } catch (err) {
@@ -563,61 +567,92 @@ export function SettingsTab({
               {telegramConfig?.configured ? `Configured (${telegramConfig.source})` : "Not set"}
             </span>
           </div>
-          {telegramConfig?.configured && (
-            <p className="mb-3 font-mono text-[11px] text-[var(--fg-muted)]">
-              Token: {telegramConfig.token_masked} · Chat ID: {telegramConfig.chat_id_masked}
-            </p>
-          )}
-          <form onSubmit={handleSaveTelegram} className="space-y-3 text-xs">
-            <label className="block space-y-1.5">
-              <span className="block text-[11px] font-medium text-[var(--fg-muted)]">Bot Token</span>
-              <div className="relative">
-                <Input
-                  type={showTgToken ? "text" : "password"}
-                  value={tgToken}
-                  onChange={(e) => setTgToken(e.target.value)}
-                  placeholder="123456:ABC-..."
-                  required
-                  className="pr-9 font-mono"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowTgToken((v) => !v)}
-                  aria-label={showTgToken ? "Hide bot token" : "Show bot token"}
-                  className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-1 text-[var(--fg-muted)] hover:text-[var(--fg)]"
-                >
-                  {showTgToken ? <Eye aria-hidden="true" className="h-3.5 w-3.5" /> : <EyeOff aria-hidden="true" className="h-3.5 w-3.5" />}
-                </button>
+          {telegramConfig?.configured ? (
+            <div className="space-y-3 text-xs">
+              <div className="space-y-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface-elevated)]/60 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-[var(--fg-muted)]">Bot Token</span>
+                  <span className="truncate font-mono text-[11px] text-[var(--fg)]">
+                    {telegramConfig.token_masked}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-[var(--fg-muted)]">Chat ID</span>
+                  <span className="truncate font-mono text-[11px] text-[var(--fg)]">
+                    {telegramConfig.chat_id_masked}
+                  </span>
+                </div>
               </div>
-            </label>
-            <label className="block space-y-1.5">
-              <span className="block text-[11px] font-medium text-[var(--fg-muted)]">Chat ID</span>
-              <Input
-                value={tgChatId}
-                onChange={(e) => setTgChatId(e.target.value)}
-                placeholder="987654321"
-                required
-                className="font-mono"
-              />
-            </label>
-            {authEnabled && (
+              <div className="flex justify-end">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    setTgToken("");
+                    setTgChatId("");
+                    setTgPassword("");
+                    setShowTgToken(false);
+                    setEditTgOpen(true);
+                  }}
+                >
+                  <Pencil aria-hidden="true" className="h-3.5 w-3.5" />
+                  Edit Credentials
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <form onSubmit={handleSaveTelegram} className="space-y-3 text-xs">
               <label className="block space-y-1.5">
-                <span className="block text-[11px] font-medium text-[var(--fg-muted)]">Confirm Password / PIN</span>
+                <span className="block text-[11px] font-medium text-[var(--fg-muted)]">Bot Token</span>
+                <div className="relative">
+                  <Input
+                    type={showTgToken ? "text" : "password"}
+                    value={tgToken}
+                    onChange={(e) => setTgToken(e.target.value)}
+                    placeholder="123456:ABC-..."
+                    required
+                    className="pr-9 font-mono"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowTgToken((v) => !v)}
+                    aria-label={showTgToken ? "Hide bot token" : "Show bot token"}
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-1 text-[var(--fg-muted)] hover:text-[var(--fg)]"
+                  >
+                    {showTgToken ? <Eye aria-hidden="true" className="h-3.5 w-3.5" /> : <EyeOff aria-hidden="true" className="h-3.5 w-3.5" />}
+                  </button>
+                </div>
+              </label>
+              <label className="block space-y-1.5">
+                <span className="block text-[11px] font-medium text-[var(--fg-muted)]">Chat ID</span>
                 <Input
-                  type="password"
-                  value={tgPassword}
-                  onChange={(e) => setTgPassword(e.target.value)}
-                  placeholder="Enter password / PIN"
+                  value={tgChatId}
+                  onChange={(e) => setTgChatId(e.target.value)}
+                  placeholder="987654321"
                   required
+                  className="font-mono"
                 />
               </label>
-            )}
-            <div className="flex justify-end">
-              <Button type="submit" variant="primary" size="sm" disabled={savingTg || !tgToken.trim() || !tgChatId.trim() || (authEnabled && !tgPassword)}>
-                {savingTg ? "Saving..." : "Save Credentials"}
-              </Button>
-            </div>
-          </form>
+              {authEnabled && (
+                <label className="block space-y-1.5">
+                  <span className="block text-[11px] font-medium text-[var(--fg-muted)]">Confirm Password / PIN</span>
+                  <Input
+                    type="password"
+                    value={tgPassword}
+                    onChange={(e) => setTgPassword(e.target.value)}
+                    placeholder="Enter password / PIN"
+                    required
+                  />
+                </label>
+              )}
+              <div className="flex justify-end">
+                <Button type="submit" variant="primary" size="sm" disabled={savingTg || !tgToken.trim() || !tgChatId.trim() || (authEnabled && !tgPassword)}>
+                  {savingTg ? "Saving..." : "Save Credentials"}
+                </Button>
+              </div>
+            </form>
+          )}
         </section>
 
         <section className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4">
@@ -769,9 +804,7 @@ export function SettingsTab({
       <section className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 lg:col-span-2">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-start gap-3">
-            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--surface-elevated)] text-[var(--accent)]">
-              <LanternLogo className="h-6 w-6" />
-            </div>
+            <LanternLogo className="h-8 w-8 shrink-0 text-[var(--accent)]" />
             <div>
               <h2
                 style={{ fontFamily: '"Bahnschrift", "Inter", system-ui, sans-serif' }}
@@ -788,7 +821,7 @@ export function SettingsTab({
             href="https://github.com/wildanrizkii/lantern"
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex min-h-[34px] shrink-0 items-center justify-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface-muted)] px-3 text-xs font-medium text-[var(--fg)] transition-colors hover:border-[var(--accent)]"
+            className="inline-flex min-h-[34px] shrink-0 items-center justify-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface-muted)] px-3 text-xs font-medium text-[var(--fg)] hover:border-[var(--accent)]"
           >
             GitHub
             <ExternalLink aria-hidden="true" className="h-3.5 w-3.5 text-[var(--fg-muted)]" />
@@ -814,6 +847,72 @@ export function SettingsTab({
           </div>
         </dl>
       </section>
+
+      <Dialog open={editTgOpen} onOpenChange={(o) => !o && setEditTgOpen(false)}>
+        <DialogContent title="Update Telegram Credentials" className="max-w-sm">
+          <form onSubmit={handleSaveTelegram} className="space-y-3.5 p-4 text-xs">
+            <p className="text-[var(--fg-muted)]">
+              Enter a new Bot Token and Chat ID to replace the currently configured credentials.
+            </p>
+            <label className="block space-y-1.5">
+              <span className="block text-[11px] font-medium text-[var(--fg-muted)]">Bot Token</span>
+              <div className="relative">
+                <Input
+                  type={showTgToken ? "text" : "password"}
+                  value={tgToken}
+                  onChange={(e) => setTgToken(e.target.value)}
+                  placeholder="123456:ABC-..."
+                  required
+                  className="pr-9 font-mono"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowTgToken((v) => !v)}
+                  aria-label={showTgToken ? "Hide bot token" : "Show bot token"}
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-1 text-[var(--fg-muted)] hover:text-[var(--fg)]"
+                >
+                  {showTgToken ? <Eye aria-hidden="true" className="h-3.5 w-3.5" /> : <EyeOff aria-hidden="true" className="h-3.5 w-3.5" />}
+                </button>
+              </div>
+            </label>
+            <label className="block space-y-1.5">
+              <span className="block text-[11px] font-medium text-[var(--fg-muted)]">Chat ID</span>
+              <Input
+                value={tgChatId}
+                onChange={(e) => setTgChatId(e.target.value)}
+                placeholder="987654321"
+                required
+                className="font-mono"
+              />
+            </label>
+            {authEnabled && (
+              <label className="block space-y-1.5">
+                <span className="block text-[11px] font-medium text-[var(--fg-muted)]">Confirm Password / PIN</span>
+                <Input
+                  type="password"
+                  value={tgPassword}
+                  onChange={(e) => setTgPassword(e.target.value)}
+                  placeholder="Enter password / PIN"
+                  required
+                />
+              </label>
+            )}
+            <div className="flex justify-end gap-2 pt-1">
+              <Button type="button" variant="secondary" size="sm" onClick={() => setEditTgOpen(false)}>
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                variant="primary"
+                size="sm"
+                disabled={savingTg || !tgToken.trim() || !tgChatId.trim() || (authEnabled && !tgPassword)}
+              >
+                {savingTg ? "Saving..." : "Save Credentials"}
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={unitToDelete !== null} onOpenChange={(o) => !o && setUnitToDelete(null)}>
         <DialogContent title="Remove monitored service?" className="max-w-sm">

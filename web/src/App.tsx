@@ -86,6 +86,10 @@ const VALID_TABS: readonly NavTab[] = [
 ];
 
 function getInitialTab(): NavTab {
+  const seg = window.location.pathname.replace(/^\/+|\/+$/g, "").toLowerCase();
+  if (VALID_TABS.includes(seg as NavTab)) {
+    return seg as NavTab;
+  }
   const param = new URLSearchParams(window.location.search).get("tab");
   return VALID_TABS.includes(param as NavTab) ? (param as NavTab) : "overview";
 }
@@ -244,7 +248,8 @@ export default function App() {
     setTab(nextTab);
     setSelectedNode(nextNode);
     const url = new URL(window.location.href);
-    url.searchParams.set("tab", nextTab);
+    url.pathname = nextTab === "overview" ? "/" : `/${nextTab}`;
+    url.searchParams.delete("tab");
     if (nextNode === "local") {
       url.searchParams.delete("node");
     } else {

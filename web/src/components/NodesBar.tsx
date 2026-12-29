@@ -260,7 +260,7 @@ export function NodesBar({
                 key={n.id}
                 type="button"
                 onClick={() => onSelectNode(n.id)}
-                className={`rounded-xl border p-3 text-left transition-colors ${
+                className={`rounded-xl border p-3 text-left ${
                   active
                     ? "border-[var(--accent)] bg-[var(--accent-soft)]/50"
                     : "border-[var(--border)] bg-[var(--surface)] hover:border-[var(--accent)]/60"

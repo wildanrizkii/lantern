@@ -35,7 +35,7 @@ export function MetricCard({
   return (
     <div
       className={cn(
-        "rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 transition-colors duration-120 hover:border-[var(--border-strong)]",
+        "rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 hover:border-[var(--border-strong)]",
         className
       )}
     >

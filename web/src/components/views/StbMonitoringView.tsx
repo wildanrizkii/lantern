@@ -387,7 +387,7 @@ export function StbMonitoringView({
                       </thead>
                       <tbody className="divide-y divide-[var(--border)] font-mono tabular-nums">
                         {sortedProcesses.slice(0, 12).map((p) => (
-                          <tr key={p.pid} className="transition-colors hover:bg-[var(--surface-elevated)]/40">
+                          <tr key={p.pid} className="hover:bg-[var(--surface-elevated)]/40">
                             <td className="py-2 pr-3 text-[var(--fg-muted)]">{p.pid}</td>
                             <td className="py-2 pr-3 font-medium text-[var(--fg)]">{p.command}</td>
                             <td className="py-2 pr-3 font-sans text-[var(--fg-muted)]">{p.user}</td>

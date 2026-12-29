@@ -273,7 +273,7 @@ export function ServicesPanel({
                 return (
                   <tr
                     key={row.id}
-                    className="transition-colors hover:bg-[var(--surface-elevated)]/40"
+                    className="hover:bg-[var(--surface-elevated)]/40"
                   >
                     <td className="py-2.5 pr-3">
                       <div className="font-mono font-medium text-[var(--fg)]">{row.name}</div>

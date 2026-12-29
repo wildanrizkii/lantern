@@ -411,7 +411,7 @@ export function OverviewTab({
                 </div>
                 <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--border)]">
                   <div
-                    className={`h-full rounded-full transition-all ${
+                    className={`h-full rounded-full transition-[width] ${
                       d.percent >= 85 ? "bg-rose-500" : d.percent >= 70 ? "bg-amber-500" : "bg-teal-500"
                     }`}
                     style={{ width: `${Math.min(Math.max(d.percent, 1), 100)}%` }}

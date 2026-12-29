@@ -39,8 +39,15 @@
 ```text
 .
 ├── .github/workflows/deploy.yml   # GitHub Actions build (ARM64 + AMD64) & Tailscale deploy
-├── main.go                        # HTTP server, hub/agent mode switch, auth & routes
-├── collector.go                   # Linux metric & system collectors
+├── main.go                        # HTTP server bootstrap, hub/agent mode switch & SPA embed
+├── routes_auth.go                 # Auth & audit HTTP routes
+├── routes_nodes.go                # Agent ingest, node CRUD, fleet, overview & history routes
+├── routes_system.go               # Services, Docker, SMART & quick links routes
+├── routes_ops.go                  # Alerts, backups & notifications routes
+├── types.go                       # Shared Go data structs & Config
+├── collector.go                   # Collector lifecycle, history & overview assembly
+├── collector_proc.go              # Linux /proc & /sys metric parsers and watchdog
+├── collector_network.go           # Network interfaces, VPS check & service probes
 ├── collector_backup.go            # Backup & timer log collectors
 ├── collector_demo.go              # Demo telemetry generator (Windows/macOS)
 ├── collector_docker.go            # Docker stats, logs & actions
@@ -53,7 +60,9 @@
 ├── disk_linux.go / disk_other.go  # Platform-specific statfs helper
 └── web/                           # Vite + React 19 dashboard UI (embedded at build)
     ├── public/favicon.svg         # lantern vector logo & favicon
-    └── src/components/            # layout/, shared/, views/, ui/
+    └── src/
+        ├── lib/                   # Shared API client, agent snippet builder & utils
+        └── components/            # layout/, ui/, shared/, features/, views/
 ```
 
 ## Local Development

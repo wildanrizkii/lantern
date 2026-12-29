@@ -31,10 +31,10 @@ import type {
 import { formatBytes, formatRate, formatUptime } from "../../types";
 import { Button } from "../ui/Button";
 import { Switch } from "../ui/Switch";
-import { DockerFleetPanel } from "../shared/DockerFleetPanel";
+import { DockerFleetPanel } from "../features/DockerFleetPanel";
 import { MetricCard } from "../shared/MetricCard";
-import { AddNodeDialog, DeleteNodeDialog, EditNodeDialog, WaitingNodeCard } from "../shared/NodeDialogs";
-import { ServicesPanel } from "../shared/ServicesPanel";
+import { AddNodeDialog, DeleteNodeDialog, EditNodeDialog, WaitingNodeCard } from "../features/NodeDialogs";
+import { ServicesPanel } from "../features/ServicesPanel";
 import { StatusBadge } from "../shared/StatusBadge";
 import {
   CpuMemoryChart,

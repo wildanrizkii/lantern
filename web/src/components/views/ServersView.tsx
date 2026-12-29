@@ -14,7 +14,7 @@ import { formatBytes, formatUptime } from "../../types";
 import { Button } from "../ui/Button";
 import { AnimatedTabs, type TabItem } from "../ui/Tabs";
 import { MetricCard } from "../shared/MetricCard";
-import { AddNodeDialog, DeleteNodeDialog, EditNodeDialog, WaitingNodeCard } from "../shared/NodeDialogs";
+import { AddNodeDialog, DeleteNodeDialog, EditNodeDialog, WaitingNodeCard } from "../features/NodeDialogs";
 import { StatusBadge } from "../shared/StatusBadge";
 
 type ArchFilter = "all" | "x86_64" | "arm64";

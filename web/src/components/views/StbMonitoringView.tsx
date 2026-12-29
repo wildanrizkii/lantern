@@ -24,7 +24,7 @@ import { Button } from "../ui/Button";
 import { Select } from "../ui/Select";
 import { AnimatedTabs, type TabItem } from "../ui/Tabs";
 import { MetricCard } from "../shared/MetricCard";
-import { AddNodeDialog, DeleteNodeDialog, EditNodeDialog, WaitingNodeCard } from "../shared/NodeDialogs";
+import { AddNodeDialog, DeleteNodeDialog, EditNodeDialog, WaitingNodeCard } from "../features/NodeDialogs";
 import { StatusBadge } from "../shared/StatusBadge";
 import { PerCoreBars, RangeSelector, ThermalChart } from "../shared/TelemetryCharts";
 

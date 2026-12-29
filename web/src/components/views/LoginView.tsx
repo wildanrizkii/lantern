@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { Eye, EyeOff, Lock } from "lucide-react";
-import { Button } from "./ui/Button";
-import { Input } from "./ui/Input";
-import { LanternLogo } from "./ui/LanternLogo";
+import { Button } from "../ui/Button";
+import { Input } from "../ui/Input";
+import { LanternLogo } from "../ui/LanternLogo";
 
 interface Props {
   onSuccess: () => void;
 }
 
-export function LoginScreen({ onSuccess }: Props) {
+export function LoginView({ onSuccess }: Props) {
   const [password, setPassword] = useState("");
   const [show, setShow] = useState(false);
   const [loading, setLoading] = useState(false);

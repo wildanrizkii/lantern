@@ -1,8 +1,8 @@
 import { AlertTriangle, CheckCircle2, Download, Lock, ShieldCheck } from "lucide-react";
-import type { AuditEntry, PaginatedResult } from "../types";
-import { Button } from "./ui/Button";
-import { Pagination } from "./ui/Pagination";
-import { TableSkeleton } from "./ui/Skeleton";
+import type { AuditEntry, PaginatedResult } from "../../types";
+import { Button } from "../ui/Button";
+import { Pagination } from "../ui/Pagination";
+import { TableSkeleton } from "../ui/Skeleton";
 
 interface Props {
   data?: PaginatedResult<AuditEntry>;
@@ -12,7 +12,7 @@ interface Props {
   onPageChange: (page: number) => void;
 }
 
-export function AuditTab({ data, authEnabled, loading, isFetching, onPageChange }: Props) {
+export function AuditView({ data, authEnabled, loading, isFetching, onPageChange }: Props) {
   const entries = data?.items ?? [];
   const total = data?.total ?? 0;
 

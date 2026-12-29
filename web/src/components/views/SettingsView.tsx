@@ -23,13 +23,13 @@ import type {
   NotificationSettings,
   ServicesConfig,
   TelegramConfigStatus,
-} from "../types";
-import { Button } from "./ui/Button";
-import { Input } from "./ui/Input";
-import { LanternLogo } from "./ui/LanternLogo";
-import { Select } from "./ui/Select";
-import { Switch } from "./ui/Switch";
-import { Dialog, DialogContent } from "./ui/Dialog";
+} from "../../types";
+import { Button } from "../ui/Button";
+import { Input } from "../ui/Input";
+import { LanternLogo } from "../ui/LanternLogo";
+import { Select } from "../ui/Select";
+import { Switch } from "../ui/Switch";
+import { Dialog, DialogContent } from "../ui/Dialog";
 
 type RefreshMs = 0 | 5000 | 15000 | 30000;
 
@@ -81,7 +81,7 @@ interface Props {
   onRequestLogout: () => void;
 }
 
-export function SettingsTab({
+export function SettingsView({
   authSettings,
   notifSettings,
   telegramConfig,

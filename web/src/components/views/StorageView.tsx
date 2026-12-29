@@ -11,7 +11,7 @@ import type {
 import { formatBytes, formatRate } from "../../types";
 import { Button } from "../ui/Button";
 import { MetricCard } from "../shared/MetricCard";
-import { WaitingNodeCard } from "../shared/NodeDialogs";
+import { WaitingNodeCard } from "../features/NodeDialogs";
 import { StatusBadge } from "../shared/StatusBadge";
 import { DiskIOChart, RangeSelector } from "../shared/TelemetryCharts";
 

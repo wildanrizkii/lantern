@@ -3,7 +3,7 @@ import { Cloud, Copy, Cpu, KeyRound, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { copyToClipboard } from "../../lib/utils";
 import type { NodeRole, NodeSummary } from "../../types";
-import { buildAgentSnippet } from "../NodesBar";
+import { buildAgentSnippet } from "../../lib/agent";
 import { Button } from "../ui/Button";
 import { Dialog, DialogContent } from "../ui/Dialog";
 import { Input } from "../ui/Input";

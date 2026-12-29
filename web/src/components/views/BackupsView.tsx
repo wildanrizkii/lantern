@@ -26,14 +26,14 @@ import {
   YAxis,
 } from "recharts";
 import { toast } from "sonner";
-import type { BackupFile, BackupReport, PaginatedResult, TelegramLogEntry } from "../types";
-import { formatBytes } from "../types";
-import { AnimatedTabs, type TabItem } from "./ui/Tabs";
-import { Button } from "./ui/Button";
-import { Dialog, DialogContent } from "./ui/Dialog";
-import { Input } from "./ui/Input";
-import { Pagination } from "./ui/Pagination";
-import { TableSkeleton } from "./ui/Skeleton";
+import type { BackupFile, BackupReport, PaginatedResult, TelegramLogEntry } from "../../types";
+import { formatBytes } from "../../types";
+import { AnimatedTabs, type TabItem } from "../ui/Tabs";
+import { Button } from "../ui/Button";
+import { Dialog, DialogContent } from "../ui/Dialog";
+import { Input } from "../ui/Input";
+import { Pagination } from "../ui/Pagination";
+import { TableSkeleton } from "../ui/Skeleton";
 
 type TierFilter = "all" | "daily" | "weekly";
 
@@ -64,7 +64,7 @@ const PRESETS = [
   { label: "Every 6 hours", value: "*-*-* 00/6:00:00" },
 ];
 
-export function BackupsTab({
+export function BackupsView({
   backups,
   notifications,
   notifLoading,

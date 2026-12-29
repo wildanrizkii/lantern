@@ -1,12 +1,13 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { LoginScreen } from "./components/LoginScreen";
+import { LoginView } from "./components/views/LoginView";
 import { AppShell, type RefreshMs } from "./components/layout/AppShell";
 import { Button } from "./components/ui/Button";
 import { Dialog, DialogContent } from "./components/ui/Dialog";
 import { LanternLogo } from "./components/ui/LanternLogo";
 import { DashboardSkeleton } from "./components/ui/Skeleton";
+import { fetchJSON } from "./lib/api";
 import type {
   AlertsReport,
   AuditEntry,
@@ -56,17 +57,17 @@ const ServicesView = lazy(() =>
 const AlertsView = lazy(() =>
   import("./components/views/AlertsView").then((m) => ({ default: m.AlertsView }))
 );
-const SmartTab = lazy(() =>
-  import("./components/SmartTab").then((m) => ({ default: m.SmartTab }))
+const SmartView = lazy(() =>
+  import("./components/views/SmartView").then((m) => ({ default: m.SmartView }))
 );
-const BackupsTab = lazy(() =>
-  import("./components/BackupsTab").then((m) => ({ default: m.BackupsTab }))
+const BackupsView = lazy(() =>
+  import("./components/views/BackupsView").then((m) => ({ default: m.BackupsView }))
 );
-const AuditTab = lazy(() =>
-  import("./components/AuditTab").then((m) => ({ default: m.AuditTab }))
+const AuditView = lazy(() =>
+  import("./components/views/AuditView").then((m) => ({ default: m.AuditView }))
 );
-const SettingsTab = lazy(() =>
-  import("./components/SettingsTab").then((m) => ({ default: m.SettingsTab }))
+const SettingsView = lazy(() =>
+  import("./components/views/SettingsView").then((m) => ({ default: m.SettingsView }))
 );
 
 const VALID_TABS: readonly NavTab[] = [
@@ -112,15 +113,6 @@ function getInitialDark(): boolean {
 
 function getNodeRole(summary: NodeSummary): NodeRole {
   return summary.role ?? (summary.is_local ? "stb" : "vps");
-}
-
-async function fetchJSON<T>(url: string, signal?: AbortSignal): Promise<T> {
-  const res = await fetch(url, { signal });
-  if (res.status === 401) {
-    throw new Error("UNAUTHORIZED");
-  }
-  if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
-  return res.json();
 }
 
 export default function App() {
@@ -467,7 +459,7 @@ export default function App() {
   };
 
   if (authQ.isLoading && sessionHint === "out") {
-    return <LoginScreen onSuccess={handleLoginSuccess} />;
+    return <LoginView onSuccess={handleLoginSuccess} />;
   }
 
   if (authQ.isLoading && sessionHint === null) {
@@ -479,7 +471,7 @@ export default function App() {
   }
 
   if (authQ.data?.auth_enabled && !authQ.data.authenticated) {
-    return <LoginScreen onSuccess={handleLoginSuccess} />;
+    return <LoginView onSuccess={handleLoginSuccess} />;
   }
 
   const isAuthLoading = authQ.isLoading;
@@ -710,7 +702,7 @@ export default function App() {
 
               {tab === "smart" &&
                 (smartQ.data ? (
-                  <SmartTab
+                  <SmartView
                     smart={smartQ.data}
                     isFetching={smartQ.isFetching}
                     authEnabled={authEnabled}
@@ -722,7 +714,7 @@ export default function App() {
 
               {tab === "backups" &&
                 (backupsQ.data ? (
-                  <BackupsTab
+                  <BackupsView
                     backups={backupsQ.data}
                     notifications={notifQ.data}
                     notifLoading={notifQ.isLoading}
@@ -746,7 +738,7 @@ export default function App() {
                 ))}
 
               {tab === "audit" && (
-                <AuditTab
+                <AuditView
                   data={auditQ.data}
                   authEnabled={authEnabled}
                   loading={auditQ.isLoading}
@@ -756,7 +748,7 @@ export default function App() {
               )}
 
               {tab === "settings" && (
-                <SettingsTab
+                <SettingsView
                   authSettings={authSettingsQ.data}
                   notifSettings={notifSettingsQ.data}
                   telegramConfig={telegramConfigQ.data}

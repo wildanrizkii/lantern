@@ -22,11 +22,11 @@ import {
   YAxis,
 } from "recharts";
 import { toast } from "sonner";
-import type { SmartReport } from "../types";
-import { formatBytes } from "../types";
-import { Button } from "./ui/Button";
-import { Dialog, DialogContent } from "./ui/Dialog";
-import { Input } from "./ui/Input";
+import type { SmartReport } from "../../types";
+import { formatBytes } from "../../types";
+import { Button } from "../ui/Button";
+import { Dialog, DialogContent } from "../ui/Dialog";
+import { Input } from "../ui/Input";
 
 interface Props {
   smart: SmartReport;
@@ -35,7 +35,7 @@ interface Props {
   onRefresh: () => void;
 }
 
-export function SmartTab({ smart, isFetching, authEnabled, onRefresh }: Props) {
+export function SmartView({ smart, isFetching, authEnabled, onRefresh }: Props) {
   const [confirmKind, setConfirmKind] = useState<"short" | "long" | "abort" | null>(null);
   const [pin, setPin] = useState("");
   const [showPin, setShowPin] = useState(false);

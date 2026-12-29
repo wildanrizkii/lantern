@@ -2,8 +2,8 @@ import { useMemo } from "react";
 import { Activity, CheckCircle2, Globe, Server } from "lucide-react";
 import type { BackupReport, FleetNode } from "../../types";
 import { MetricCard } from "../shared/MetricCard";
-import { WaitingNodeCard } from "../shared/NodeDialogs";
-import { ServicesPanel } from "../shared/ServicesPanel";
+import { WaitingNodeCard } from "../features/NodeDialogs";
+import { ServicesPanel } from "../features/ServicesPanel";
 import { StatusBadge } from "../shared/StatusBadge";
 
 interface Props {

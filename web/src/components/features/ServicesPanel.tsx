@@ -6,7 +6,7 @@ import { Button } from "../ui/Button";
 import { Dialog, DialogContent } from "../ui/Dialog";
 import { Input } from "../ui/Input";
 import { AnimatedTabs, type TabItem } from "../ui/Tabs";
-import { StatusBadge } from "./StatusBadge";
+import { StatusBadge } from "../shared/StatusBadge";
 
 type ServiceCategory = "all" | "systemd" | "network";
 

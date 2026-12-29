@@ -2,9 +2,9 @@ import { useMemo } from "react";
 import { AlertCircle, Container, Cpu, MemoryStick } from "lucide-react";
 import type { FleetNode } from "../../types";
 import { formatBytes } from "../../types";
-import { DockerFleetPanel } from "../shared/DockerFleetPanel";
+import { DockerFleetPanel } from "../features/DockerFleetPanel";
 import { MetricCard } from "../shared/MetricCard";
-import { WaitingNodeCard } from "../shared/NodeDialogs";
+import { WaitingNodeCard } from "../features/NodeDialogs";
 import { StatusBadge } from "../shared/StatusBadge";
 
 function parseMemToBytes(raw?: string): number {

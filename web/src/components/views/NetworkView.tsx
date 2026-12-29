@@ -3,7 +3,7 @@ import { Activity, ArrowUpDown, Globe, Network, Shield } from "lucide-react";
 import type { BackupReport, FleetNode, HistoryPoint, HistoryRange } from "../../types";
 import { formatRate } from "../../types";
 import { MetricCard } from "../shared/MetricCard";
-import { WaitingNodeCard } from "../shared/NodeDialogs";
+import { WaitingNodeCard } from "../features/NodeDialogs";
 import { StatusBadge } from "../shared/StatusBadge";
 import { NetworkChart, RangeSelector } from "../shared/TelemetryCharts";
 

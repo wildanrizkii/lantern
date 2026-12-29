@@ -818,6 +818,34 @@ tmpfs /run tmpfs rw,nosuid 0 0
 	}
 }
 
+func TestParseCPUModel(t *testing.T) {
+	armInfo := `processor	: 0
+CPU implementer	: 0x41
+CPU part	: 0xd03
+processor	: 1
+CPU implementer	: 0x41
+CPU part	: 0xd03
+processor	: 2
+CPU implementer	: 0x41
+CPU part	: 0xd03
+processor	: 3
+CPU implementer	: 0x41
+CPU part	: 0xd03
+`
+	if got := parseCPUModel(armInfo, "zte,b860h\x00amlogic,s905x\x00amlogic,meson-gxl\x00", "ZTE B860H"); got != "Amlogic S905X (4x ARM Cortex-A53)" {
+		t.Fatalf("expected Amlogic S905X (4x ARM Cortex-A53), got %q", got)
+	}
+	if got := parseCPUModel(armInfo, "amlogic,meson-gxl\x00", "ZTE B860H"); got != "4x ARM Cortex-A53" {
+		t.Fatalf("expected 4x ARM Cortex-A53 when only meson-gxl present, got %q", got)
+	}
+	if got := parseCPUModel("processor\t: 0\nmodel name\t: AMD EPYC 7763 64-Core Processor\n", "", ""); got != "AMD EPYC 7763 64-Core Processor" {
+		t.Fatalf("expected x86 model name, got %q", got)
+	}
+	if got := parseCPUModel("", "", "ZTE B860H"); got != "ZTE B860H" {
+		t.Fatalf("expected fallback to dtModel, got %q", got)
+	}
+}
+
 func TestReadLastLinesBoundedTail(t *testing.T) {
 	dir := t.TempDir()
 

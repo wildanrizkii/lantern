@@ -359,26 +359,140 @@ func parseMountFSTypes(content string) map[string]string {
 }
 
 func readCPUModel() string {
-	if m := strings.TrimRight(readTrim("/proc/device-tree/model"), "\x00"); m != "" {
-		return m
+	cpuinfoBytes, _ := os.ReadFile("/proc/cpuinfo")
+	dtCompatBytes, _ := os.ReadFile("/proc/device-tree/compatible")
+	dtModel := strings.TrimRight(readTrim("/proc/device-tree/model"), "\x00")
+	return parseCPUModel(string(cpuinfoBytes), string(dtCompatBytes), dtModel)
+}
+
+var armPartNames = map[string]string{
+	"0xd03": "ARM Cortex-A53",
+	"0xd04": "ARM Cortex-A35",
+	"0xd05": "ARM Cortex-A55",
+	"0xd07": "ARM Cortex-A57",
+	"0xd08": "ARM Cortex-A72",
+	"0xd09": "ARM Cortex-A73",
+	"0xd0a": "ARM Cortex-A75",
+	"0xd0b": "ARM Cortex-A76",
+	"0xd0c": "ARM Neoverse-N1",
+	"0xd0d": "ARM Cortex-A77",
+	"0xd40": "ARM Neoverse-V1",
+	"0xd41": "ARM Cortex-A78",
+	"0xd49": "ARM Neoverse-N2",
+	"0xd4a": "ARM Neoverse-E1",
+	"0xd4b": "ARM Cortex-A78AE",
+	"0xd4c": "ARM Cortex-X1C",
+	"0xd4d": "ARM Cortex-A715",
+	"0xd4f": "ARM Neoverse-V2",
+}
+
+func detectSoCFromCompatible(dtCompat string) string {
+	tokens := strings.Split(dtCompat, "\x00")
+	known := []struct {
+		substr string
+		name   string
+	}{
+		{"amlogic,s905x4", "Amlogic S905X4"},
+		{"amlogic,s905x3", "Amlogic S905X3"},
+		{"amlogic,s905x2", "Amlogic S905X2"},
+		{"amlogic,s905x", "Amlogic S905X"},
+		{"amlogic,s905w", "Amlogic S905W"},
+		{"amlogic,s905d", "Amlogic S905D"},
+		{"amlogic,s905l", "Amlogic S905L"},
+		{"amlogic,s905", "Amlogic S905"},
+		{"amlogic,s912", "Amlogic S912"},
+		{"amlogic,g12a", "Amlogic G12A"},
+		{"amlogic,g12b", "Amlogic G12B"},
+		{"amlogic,sm1", "Amlogic SM1"},
+		{"amlogic,gxl", "Amlogic S905X/GXL"},
+		{"amlogic,gxm", "Amlogic S912/GXM"},
+		{"amlogic,gxbb", "Amlogic S905/GXBB"},
+		{"rockchip,rk3588", "Rockchip RK3588"},
+		{"rockchip,rk3568", "Rockchip RK3568"},
+		{"rockchip,rk3566", "Rockchip RK3566"},
+		{"rockchip,rk3399", "Rockchip RK3399"},
+		{"rockchip,rk3328", "Rockchip RK3328"},
+		{"rockchip,rk3229", "Rockchip RK3229"},
+		{"brcm,bcm2712", "Broadcom BCM2712"},
+		{"brcm,bcm2711", "Broadcom BCM2711"},
+		{"brcm,bcm2837", "Broadcom BCM2837"},
+		{"allwinner,sun50i-h616", "Allwinner H616"},
+		{"allwinner,sun50i-h618", "Allwinner H618"},
+		{"allwinner,sun50i-h6", "Allwinner H6"},
 	}
-	f, err := os.Open("/proc/cpuinfo")
-	if err != nil {
-		return ""
-	}
-	defer f.Close()
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		line := sc.Text()
-		if strings.HasPrefix(line, "model name") || strings.HasPrefix(line, "Hardware") {
-			if parts := strings.SplitN(line, ":", 2); len(parts) == 2 {
-				if val := strings.TrimSpace(parts[1]); val != "" {
-					return val
-				}
+	for _, k := range known {
+		for _, tok := range tokens {
+			t := strings.ToLower(strings.TrimSpace(tok))
+			if strings.Contains(t, k.substr) {
+				return k.name
 			}
 		}
 	}
 	return ""
+}
+
+func parseCPUModel(cpuinfo, dtCompat, dtModel string) string {
+	var modelName, hardware, impl, part string
+	coreCount := 0
+	for _, line := range strings.Split(cpuinfo, "\n") {
+		parts := strings.SplitN(line, ":", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		key := strings.TrimSpace(parts[0])
+		val := strings.TrimSpace(parts[1])
+		switch key {
+		case "processor":
+			coreCount++
+		case "model name":
+			if modelName == "" && val != "" {
+				modelName = val
+			}
+		case "Hardware":
+			if hardware == "" && val != "" {
+				hardware = val
+			}
+		case "CPU implementer":
+			if impl == "" && val != "" {
+				impl = strings.ToLower(val)
+			}
+		case "CPU part":
+			if part == "" && val != "" {
+				part = strings.ToLower(val)
+			}
+		}
+	}
+
+	if modelName != "" {
+		return modelName
+	}
+
+	var coreLabel string
+	if impl == "0x41" {
+		if name, ok := armPartNames[part]; ok {
+			if coreCount > 0 {
+				coreLabel = strconv.Itoa(coreCount) + "x " + name
+			} else {
+				coreLabel = name
+			}
+		}
+	}
+
+	soc := detectSoCFromCompatible(dtCompat)
+	if soc == "" {
+		soc = hardware
+	}
+
+	if soc != "" && coreLabel != "" {
+		return soc + " (" + coreLabel + ")"
+	}
+	if coreLabel != "" {
+		return coreLabel
+	}
+	if soc != "" {
+		return soc
+	}
+	return dtModel
 }
 
 func readUptime() uint64 {

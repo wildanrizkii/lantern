@@ -141,11 +141,10 @@ export default function App() {
   const smartReqIdRef = useRef(0);
 
   useEffect(() => {
-    if ("scrollRestoration" in window.history) {
-      window.history.scrollRestoration = "manual";
-    }
     window.scrollTo(0, 0);
-  }, []);
+    document.documentElement.scrollTop = 0;
+    document.body.scrollTop = 0;
+  }, [tab]);
 
   useEffect(() => {
     const onPopState = () => {
@@ -233,6 +232,12 @@ export default function App() {
     () => fleet.find((n) => n.summary.id === resolvedNodeId) ?? fleet[0],
     [fleet, resolvedNodeId]
   );
+
+  useEffect(() => {
+    if ("scrollRestoration" in window.history) {
+      window.history.scrollRestoration = "manual";
+    }
+  }, []);
 
   const pushNavState = (nextTab: NavTab, nextNode: string) => {
     if (nextTab === tab && nextNode === selectedNode) return;
@@ -520,6 +525,7 @@ export default function App() {
         onAckAlert={(key, acknowledged) => ackAlertMutation.mutate({ key, acknowledged })}
         storageSummary={storageSummary}
         lastUpdated={lastUpdated}
+        isLoading={isAuthLoading || (fleetQ.isLoading && fleet.length === 0)}
         isFetching={fleetQ.isFetching}
         isDemo={isDemo}
         refreshMs={refreshMs}

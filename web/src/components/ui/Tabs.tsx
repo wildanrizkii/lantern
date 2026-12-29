@@ -116,12 +116,12 @@ export function AnimatedTabs<T extends string>({
       ref={containerRef}
       role="tablist"
       aria-label={ariaLabel}
-      className={`relative inline-flex items-center rounded-lg border border-[var(--border)] bg-[var(--surface-muted)] p-0.5 text-xs ${className}`}
+      className={`relative inline-flex items-center gap-0.5 rounded-lg border border-[var(--border)] bg-[var(--surface-high)] p-1 text-xs dark:bg-[var(--bg)] ${className}`}
     >
       {indicator.ready && (
         <span
           aria-hidden="true"
-          className={`pointer-events-none absolute bottom-0.5 top-0.5 left-0 rounded-md bg-[var(--surface)] shadow-sm ring-1 ring-[var(--border)]/70 ${
+          className={`pointer-events-none absolute bottom-1 top-1 left-0 rounded-md bg-[var(--surface)] shadow-sm ring-1 ring-[var(--border-strong)]/60 dark:bg-[var(--surface-high)] dark:ring-[var(--border-strong)] ${
             indicator.animate ? "tab-indicator" : ""
           }`}
           style={{

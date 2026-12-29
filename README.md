@@ -12,19 +12,22 @@
 
 ## Features
 
-- **Multi-Server Hub + Agent (`v2`)**: Run one binary in `--mode=hub` (default) to monitor the local box and `--mode=agent` on remote VPS nodes (~8 to 12 MB RAM, outbound push every 15s, no inbound ports required).
-  - Switch between nodes from the Overview bar, rename local or remote nodes, rotate per-node bearer tokens, and copy ready-to-run `systemd` install commands (with HTTP clipboard fallback).
+- **App Shell & Multi-View Dashboard**: Collapsible sidebar with active-node storage bar, sticky top bar with centralized global **Node Switcher** (per-node data isolation with STB/VPS role icons), online summary, auto-refresh selector, interactive notifications popover, and light/dark theme toggle.
+  - **10 operational views**: `Overview`, `Servers`, `VPS Monitoring`, `STB Monitoring`, `Network`, `Storage`, `Docker Containers`, `Services`, `Alerts & Events`, and `Settings`.
+  - **3 preserved utility views**: `Backups`, `SMART Health`, and `Audit Log`.
+- **Multi-Server Hub + Agent (`v2`)**: Run one binary in `--mode=hub` (default) to monitor the local box and `--mode=agent` on remote VPS or STB nodes (~8 to 12 MB RAM, outbound push every 15s, no inbound ports required).
+  - Switch between nodes from the top bar switcher, assign `stb` or `vps` roles when adding nodes, rename or remove nodes with confirmation dialogs, rotate per-node bearer tokens, and copy ready-to-run `systemd` install commands (with HTTP clipboard fallback).
   - Interactive waiting card displays the setup command and token rotation directly when a remote node has not reported yet.
-- **System Overview**: CPU usage and frequency (`scaling_cur_freq`), load average, RAM and zram, SoC temperature, uptime, eMMC/HDD storage bars, active LAN/Tailscale IPs, and ICMP ping latency (`1.1.1.1`).
-- **Real-time & Historical Charts**: CPU/Memory, SoC/HDD temperature, Disk I/O (`/dev/sda` read/write KB/s), and Network traffic (RX/TX KB/s) with `1h` / `6h` / `24h` range filters.
+- **System & Per-Core Telemetry**: CPU usage, per-core load, frequency (`scaling_cur_freq`), load average, RAM and zram, SoC temperature, uptime, eMMC/HDD storage bars, active LAN/Tailscale IPs, and ICMP ping latency (`1.1.1.1`).
+- **Real-time & Historical Charts**: CPU/Memory, SoC/HDD temperature, Disk I/O (`/dev/sda` read/write KB/s), and Network traffic (RX/TX KB/s) with `1h` / `6h` / `24h` / `7d` range filters.
 - **USB & Storage Safeguards**: Kernel `dmesg` watchdog tracking USB resets and I/O errors, plus read-only (`ro`) vs read-write (`rw`) mount detection for `/mnt/storage`.
-- **Docker Monitor**: Container state, per-container CPU and memory usage (`docker stats --no-stream`), log viewer modal (last 80 lines), and restart action.
-- **Core Services**: Live `systemctl is-active` status for key `systemd` units (`docker`, `ssh`, `b860h-panel`, backup timers).
+- **Docker Monitor**: Container state, per-container CPU and memory usage (`docker stats --no-stream`), log viewer modal (last 80 lines), and restart/control actions with PIN re-authentication when enabled.
+- **Core Services**: Live `systemctl is-active` status for key `systemd` units (`docker`, `ssh`, `b860h-panel`, backup timers), service probes, restart/log controls, and unit management in Settings.
 - **HDD SMART Health**: Overall pass/fail status, drive temperature, power-on hours, power cycles, bad-sector counters, attribute table, long-term `Load_Cycle_Count` / temperature trend charts, and self-test history.
 - **SMART Self-Test Controls**: Trigger `short` (~2 min) or `long` (~103 min) self-tests or abort an active test, gated behind a confirmation dialog with server-side PIN/password re-authentication.
 - **PostgreSQL Backup Manager**: Track `daily` and `weekly` `.sql.zst` archives, backup size trend line chart, filename/date search, estimated disk runway, `zstd -t` integrity verification, file downloads, edit `systemd` schedule and retention settings, manual backup trigger, VPS TCP/SSH reachability check, backup log, and Telegram notification log.
-- **Telegram Alerts & Watchdog**: Enable/disable individual Telegram alerts (`backup_success`, `backup_failure`, SoC temp, HDD temp, eMMC usage, unmounted/read-only storage, USB resets, SMART bad sectors, VPS unreachable, remote node offline) with customizable thresholds, 5-minute evaluation, 1-hour cooldown, and a one-click Test button.
-- **Security & Audit Trail**: Optional salted password/PIN sign-in (`HttpOnly; SameSite=Lax` cookie), per-node hashed bearer tokens (`ConstantTimeCompare`), 5-attempt / 5-minute rate limiting, CSRF `Origin` checks, strict path-containment and input validation, CSP/security headers, and a rolling 200-entry audit log.
+- **Alerts, Events & Telegram Watchdog**: In-app alert timeline with severity filters and alert acknowledgment, plus customizable Telegram notifications (`backup_success`, `backup_failure`, SoC temp, HDD temp, eMMC usage, unmounted/read-only storage, USB resets, SMART bad sectors, VPS unreachable, remote node offline) with 5-minute evaluation, 1-hour cooldown, and a one-click Test button.
+- **Security & Audit Trail**: Optional salted password/PIN sign-in (`HttpOnly; SameSite=Lax` cookie), per-node hashed bearer tokens (`ConstantTimeCompare`), 5-attempt / 5-minute rate limiting, CSRF `Origin` checks, strict path-containment and input validation, CSP/security headers, self-hosted `Inter` & `Spline Sans Mono` fonts (preloaded with `font-display: block`), and a rolling 200-entry audit log.
 
 ## Stack
 
@@ -37,23 +40,43 @@
 .
 ├── .github/workflows/deploy.yml   # GitHub Actions build (ARM64 + AMD64) & Tailscale deploy
 ├── main.go                        # HTTP server, hub/agent mode switch, auth & routes
-├── collector.go                   # Linux metric, SMART, Docker, backup collectors
-├── nodes.go                       # Multi-server NodeStore, token hashing & history
+├── collector.go                   # Linux metric & system collectors
+├── collector_backup.go            # Backup & timer log collectors
+├── collector_demo.go              # Demo telemetry generator (Windows/macOS)
+├── collector_docker.go            # Docker stats, logs & actions
+├── collector_smart.go             # SMART health & self-test collectors
+├── lantern_test.go                # Go unit & API tests
+├── nodes.go                       # Multi-server NodeStore, roles, tokens & history
 ├── agent.go                       # Lightweight --mode=agent metric pusher
-├── notifications.go               # Telegram settings, test sender & watchdog loop
+├── notifications.go               # Telegram settings, alerts ack & watchdog loop
 ├── security.go                    # Session auth, rate limiter, audit log, headers
 ├── disk_linux.go / disk_other.go  # Platform-specific statfs helper
 └── web/                           # Vite + React 19 dashboard UI (embedded at build)
-    └── public/favicon.svg         # lantern vector logo & favicon
+    ├── public/favicon.svg         # lantern vector logo & favicon
+    └── src/components/            # layout/, shared/, views/, ui/
 ```
 
 ## Local Development
 
 Running on Windows or macOS automatically serves sample **DEMO** data so you can preview and develop the UI without a Linux host.
 
-**Terminal 1 (Go API):**
+**Terminal 1 (Go API — PowerShell):**
+```powershell
+$env:PANEL_ADDR="127.0.0.1:8090"
+$env:PANEL_DATA_DIR="./data"
+go run .
+```
+
+**Terminal 1 (Go API — Bash / Zsh / Linux / macOS):**
 ```bash
 PANEL_ADDR=127.0.0.1:8090 PANEL_DATA_DIR=./data go run .
+```
+
+**Terminal 1 (Go API — Command Prompt / CMD):**
+```cmd
+set PANEL_ADDR=127.0.0.1:8090
+set PANEL_DATA_DIR=./data
+go run .
 ```
 
 **Terminal 2 (Vite dev server):**

@@ -337,8 +337,8 @@ export function DockerFleetPanel({ fleet, authEnabled, onRefresh, compact = fals
               <span className="font-mono text-[var(--fg)]">{confirmAction?.container}</span>.
             </p>
             {authEnabled && (
-              <label className="block space-y-1">
-                <span className="font-medium text-[var(--fg)]">Confirm with password / PIN</span>
+              <label className="block space-y-1.5">
+                <span className="block font-medium text-[var(--fg)]">Confirm with password / PIN</span>
                 <Input
                   type="password"
                   value={confirmPw}

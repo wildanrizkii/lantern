@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import * as SelectPrimitive from "@radix-ui/react-select";
 import { Check, ChevronDown } from "lucide-react";
 import { cn } from "../../lib/utils";
@@ -6,6 +6,7 @@ import { cn } from "../../lib/utils";
 export interface SelectOption {
   value: string;
   label: string;
+  icon?: ReactNode;
 }
 
 interface SelectProps {
@@ -67,6 +68,8 @@ export function Select({
     setOpen(next);
   };
 
+  const selectedOption = options.find((o) => o.value === value);
+
   return (
     <SelectPrimitive.Root
       open={open}
@@ -93,7 +96,7 @@ export function Select({
           }
         }}
         className={cn(
-          "inline-flex min-h-[36px] touch-manipulation items-center justify-between gap-2 rounded-md px-2.5 text-xs font-medium outline-none transition-colors",
+          "inline-flex min-h-[36px] touch-manipulation items-center justify-between gap-2 rounded-md px-2.5 text-xs font-medium leading-none outline-none transition-colors",
           "focus-visible:ring-2 focus-visible:ring-[var(--accent)]",
           "disabled:cursor-not-allowed disabled:opacity-50",
           variant === "ghost"
@@ -102,7 +105,12 @@ export function Select({
           className
         )}
       >
-        <SelectPrimitive.Value placeholder={placeholder} />
+        <span className="flex min-w-0 items-center gap-1.5">
+          {selectedOption?.icon}
+          <span className="truncate leading-4">
+            <SelectPrimitive.Value placeholder={placeholder} />
+          </span>
+        </span>
         <SelectPrimitive.Icon asChild>
           <ChevronDown
             aria-hidden="true"
@@ -131,7 +139,7 @@ export function Select({
                 key={opt.value}
                 value={opt.value}
                 className={cn(
-                  "relative flex cursor-pointer select-none items-center rounded-md py-1.5 pl-7 pr-3 text-xs font-medium outline-none transition-colors",
+                  "relative flex cursor-pointer select-none items-center gap-1.5 rounded-md py-1.5 pl-7 pr-3 text-xs font-medium outline-none transition-colors",
                   "data-[highlighted]:bg-[var(--surface-muted)] data-[highlighted]:text-[var(--fg)]",
                   "data-[state=checked]:text-[var(--accent)]"
                 )}
@@ -141,6 +149,7 @@ export function Select({
                     <Check aria-hidden="true" className="h-3.5 w-3.5" />
                   </SelectPrimitive.ItemIndicator>
                 </span>
+                {opt.icon}
                 <SelectPrimitive.ItemText>{opt.label}</SelectPrimitive.ItemText>
               </SelectPrimitive.Item>
             ))}

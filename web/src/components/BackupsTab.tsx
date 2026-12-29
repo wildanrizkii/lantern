@@ -644,8 +644,8 @@ export function BackupsTab({
               Permanently remove <span className="font-mono text-[var(--fg)]">{deleteTarget?.name}</span> ({deleteTarget?.tier}) from disk. This cannot be undone.
             </p>
             {authEnabled && (
-              <label className="block space-y-1">
-                <span className="font-medium text-[var(--fg)]">Confirm with password / PIN</span>
+              <label className="block space-y-1.5">
+                <span className="block font-medium text-[var(--fg)]">Confirm with password / PIN</span>
                 <Input
                   type="password"
                   value={deletePw}

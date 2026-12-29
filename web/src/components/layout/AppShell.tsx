@@ -29,6 +29,7 @@ import { StatusBadge } from "../shared/StatusBadge";
 import { Button } from "../ui/Button";
 import { LanternLogo } from "../ui/LanternLogo";
 import { Select } from "../ui/Select";
+import { Skeleton } from "../ui/Skeleton";
 
 export type RefreshMs = 0 | 5000 | 15000 | 30000;
 
@@ -74,6 +75,7 @@ interface Props {
   onAckAlert: (key: string, acknowledged: boolean) => void;
   storageSummary?: { usedB: number; totalB: number; percent: number };
   lastUpdated: string;
+  isLoading?: boolean;
   isFetching: boolean;
   isDemo: boolean;
   refreshMs: RefreshMs;
@@ -106,6 +108,7 @@ export function AppShell({
   onAckAlert,
   storageSummary,
   lastUpdated,
+  isLoading = false,
   isFetching,
   isDemo,
   refreshMs,
@@ -171,10 +174,15 @@ export function AppShell({
   };
 
   const nodeOptions = nodes.map((n) => {
-    const roleTag = (n.role ?? (n.is_local ? "stb" : "vps")).toUpperCase();
+    const isVPS = (n.role ?? (n.is_local ? "stb" : "vps")) === "vps";
     return {
       value: n.id,
-      label: `[${roleTag}] ${n.name}`,
+      label: n.name,
+      icon: isVPS ? (
+        <Cloud aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[var(--fg-muted)]" />
+      ) : (
+        <Cpu aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[var(--fg-muted)]" />
+      ),
     };
   });
 
@@ -315,6 +323,17 @@ export function AppShell({
               <PanelLeftOpen aria-hidden="true" className="h-4 w-4" />
             </Button>
           </div>
+        ) : isLoading ? (
+          <div className="block w-full px-2.5 py-2" aria-busy="true" aria-label="Loading storage">
+            <div className="flex h-4 items-center justify-between gap-2">
+              <Skeleton className="h-3 w-16" />
+              <Skeleton className="h-3 w-10" />
+            </div>
+            <Skeleton className="mt-2 h-1.5 w-full rounded-full" />
+            <div className="mt-1.5 flex h-4 items-center">
+              <Skeleton className="h-3 w-28" />
+            </div>
+          </div>
         ) : (
           <button
             type="button"
@@ -322,7 +341,7 @@ export function AppShell({
             className="block w-full rounded-lg px-2.5 py-2 text-left transition-colors duration-120 hover:bg-[var(--surface-elevated)]/60"
             title="Open Storage"
           >
-            <div className="flex items-center justify-between gap-2 text-xs">
+            <div className="flex h-4 items-center justify-between gap-2 text-xs leading-4">
               <span className="inline-flex items-center gap-1.5 font-medium text-[var(--fg)]">
                 <HardDrive aria-hidden="true" className="h-3.5 w-3.5 text-[var(--accent)]" />
                 Storage
@@ -359,7 +378,7 @@ export function AppShell({
                 }}
               />
             </div>
-            <div className="mt-1.5 truncate font-mono text-[11px] text-[var(--fg-muted)] tabular-nums">
+            <div className="mt-1.5 h-4 truncate font-mono text-[11px] leading-4 text-[var(--fg-muted)] tabular-nums">
               {storageSummary && storageSummary.totalB > 0
                 ? `${formatBytes(storageSummary.usedB)} / ${formatBytes(storageSummary.totalB)}`
                 : "No storage data yet"}
@@ -421,49 +440,45 @@ export function AppShell({
 
           <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             {/* Centralized Global Node Switcher */}
-            {nodeOptions.length > 0 && (
-              <div className="flex items-center gap-1.5">
-                <span
-                  aria-hidden="true"
-                  className={`hidden h-2 w-2 shrink-0 rounded-full sm:inline-block ${
-                    activeNodeObj?.status === "online"
-                      ? "bg-emerald-500"
-                      : activeNodeObj?.status === "stale"
-                      ? "bg-amber-500"
-                      : "bg-red-500"
-                  }`}
-                />
+            {isLoading ? (
+              <Skeleton className="h-8 w-[140px] rounded-md sm:w-[180px]" />
+            ) : (
+              nodeOptions.length > 0 && (
                 <Select
                   ariaLabel="Active monitored node"
                   variant="bordered"
                   value={activeNodeObj?.id ?? selectedNode}
                   options={nodeOptions}
                   onValueChange={onSelectNode}
-                  className="min-h-[32px] max-w-[165px] font-mono text-[11px] sm:max-w-[210px]"
+                  className="h-8 min-h-[32px] max-w-[165px] font-mono sm:max-w-[210px]"
                 />
-              </div>
+              )
             )}
 
-            <button
-              type="button"
-              onClick={() => onTabChange("servers")}
-              className={`hidden items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-[11px] font-medium tabular-nums transition-colors xl:inline-flex ${
-                allOnline
-                  ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/15 dark:text-emerald-300"
-                  : "border-amber-500/30 bg-amber-500/10 text-amber-800 hover:bg-amber-500/15 dark:text-amber-300"
-              }`}
-              title="Open Server Inventory"
-            >
-              <span
-                className={`h-1.5 w-1.5 rounded-full ${allOnline ? "bg-emerald-500" : "bg-amber-500"}`}
-                aria-hidden="true"
-              />
-              {onlineCount}/{totalNodes} Online
-            </button>
+            {isLoading ? (
+              <Skeleton className="hidden h-5 w-20 rounded-md xl:block" />
+            ) : (
+              <button
+                type="button"
+                onClick={() => onTabChange("servers")}
+                className="hidden items-center gap-1.5 rounded-md px-2 py-1 font-mono text-[11px] font-medium text-[var(--fg-muted)] tabular-nums transition-colors hover:bg-[var(--surface-elevated)] hover:text-[var(--fg)] xl:inline-flex"
+                title="Open Server Inventory"
+              >
+                <span
+                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${allOnline ? "bg-emerald-500" : "bg-amber-500"}`}
+                  aria-hidden="true"
+                />
+                <span>{onlineCount}/{totalNodes} online</span>
+              </button>
+            )}
 
-            <span className="hidden font-mono text-[11px] text-[var(--fg-muted)] tabular-nums 2xl:inline">
-              Updated {lastUpdated}
-            </span>
+            {isLoading ? (
+              <Skeleton className="hidden h-3.5 w-28 2xl:block" />
+            ) : (
+              <span className="hidden font-mono text-[11px] text-[var(--fg-muted)] tabular-nums 2xl:inline">
+                Updated {lastUpdated}
+              </span>
+            )}
 
             <Select
               ariaLabel="Auto-refresh interval"

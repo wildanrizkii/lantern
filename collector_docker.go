@@ -17,7 +17,7 @@ import (
 var DefaultCoreServices = []string{
 	"docker.service",
 	"ssh.service",
-	"b860h-panel.service",
+	"lantern.service",
 	"backup-vps-pg.timer",
 	"backup-vps-catchup.service",
 }

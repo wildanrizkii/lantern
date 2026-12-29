@@ -22,7 +22,7 @@
 - **Real-time & Historical Charts**: CPU/Memory, SoC/HDD temperature, Disk I/O (`/dev/sda` read/write KB/s), and Network traffic (RX/TX KB/s) with `1h` / `6h` / `24h` / `7d` range filters.
 - **USB & Storage Safeguards**: Kernel `dmesg` watchdog tracking USB resets and I/O errors, plus read-only (`ro`) vs read-write (`rw`) mount detection for `/mnt/storage`.
 - **Docker Monitor**: Container state, per-container CPU and memory usage (`docker stats --no-stream`), log viewer modal (last 80 lines), and restart/control actions with PIN re-authentication when enabled.
-- **Core Services**: Live `systemctl is-active` status for key `systemd` units (`docker`, `ssh`, `b860h-panel`, backup timers), service probes, restart/log controls, and unit management in Settings.
+- **Core Services**: Live `systemctl is-active` status for key `systemd` units (`docker`, `ssh`, `lantern`, backup timers), service probes, restart/log controls, and unit management in Settings.
 - **HDD SMART Health**: Overall pass/fail status, drive temperature, power-on hours, power cycles, bad-sector counters, attribute table, long-term `Load_Cycle_Count` / temperature trend charts, and self-test history.
 - **SMART Self-Test Controls**: Trigger `short` (~2 min) or `long` (~103 min) self-tests or abort an active test, gated behind a confirmation dialog with server-side PIN/password re-authentication.
 - **PostgreSQL Backup Manager**: Track `daily` and `weekly` `.sql.zst` archives, backup size trend line chart, filename/date search, estimated disk runway, `zstd -t` integrity verification, file downloads, edit `systemd` schedule and retention settings, manual backup trigger, VPS TCP/SSH reachability check, backup log, and Telegram notification log.
@@ -103,7 +103,7 @@ Open `http://localhost:5173`. Vite proxies `/api/*` requests to `http://127.0.0.
 cd web && npm ci && npm run build && cd ..
 
 # Hub (Linux ARM64)
-GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o dist/b860h-panel-linux-arm64 .
+GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o dist/lantern-linux-arm64 .
 
 # Agent (Linux AMD64)
 GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o dist/lantern-agent-linux-amd64 .
@@ -115,7 +115,7 @@ GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o dis
 | --- | --- | --- |
 | `LANTERN_MODE` | `hub` | Run mode: `hub` or `agent` |
 | `PANEL_ADDR` | `:8095` | Listen address and port |
-| `PANEL_DATA_DIR` | `/mnt/storage/apps/b860h-panel` | Directory for history, nodes, alerts, and audit JSON files |
+| `PANEL_DATA_DIR` | `/var/lib/lantern` | Directory for history, nodes, alerts, and audit JSON files |
 | `PANEL_PASSWORD` | *(empty)* | Enables login and re-auth when set |
 | `PANEL_COOKIE_SECURE` | `0` | Set to `1` when served behind HTTPS |
 | `PANEL_MOUNT_POINT` | `/mnt/storage` | External storage mount path |
@@ -139,14 +139,14 @@ GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o dis
 
 ## Deploy Hub with `systemd`
 
-1. Upload the ARM64 binary to `/usr/local/bin/b860h-panel` and run `chmod +x`.
-2. Create `/etc/b860h-panel.env` (`chmod 600`):
+1. Upload the ARM64 binary to `/usr/local/bin/lantern` and run `chmod +x`.
+2. Create `/etc/lantern.env` (`chmod 600`):
    ```ini
    PANEL_ADDR=:8095
-   PANEL_DATA_DIR=/mnt/storage/apps/b860h-panel
+   PANEL_DATA_DIR=/var/lib/lantern
    PANEL_PASSWORD=change-this-strong-pin
    ```
-3. Create `/etc/systemd/system/b860h-panel.service`:
+3. Create `/etc/systemd/system/lantern.service`:
    ```ini
    [Unit]
    Description=lantern Home Server Dashboard
@@ -154,8 +154,8 @@ GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o dis
 
    [Service]
    Type=simple
-   ExecStart=/usr/local/bin/b860h-panel
-   EnvironmentFile=/etc/b860h-panel.env
+   ExecStart=/usr/local/bin/lantern
+   EnvironmentFile=/etc/lantern.env
    Restart=always
    RestartSec=5
 
@@ -165,7 +165,7 @@ GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o dis
 4. Start the service:
    ```bash
    systemctl daemon-reload
-   systemctl enable --now b860h-panel
+   systemctl enable --now lantern
    ```
 
 ## Deploy Remote Agent
@@ -176,7 +176,7 @@ GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o dis
 
 ## CI/CD (GitHub Actions + Tailscale)
 
-Pushes to `main` trigger `.github/workflows/deploy.yml`, which builds the frontend, cross-compiles both `linux/arm64` (Hub) and `linux/amd64` (Agent artifact), joins Tailscale ephemerally, uploads the Hub binary to `/tmp/b860h-panel`, replaces `/usr/local/bin/b860h-panel`, and restarts the service.
+Pushes to `main` trigger `.github/workflows/deploy.yml`, which builds the frontend, cross-compiles both `linux/arm64` (Hub) and `linux/amd64` (Agent artifact), joins Tailscale ephemerally, uploads the Hub binary to `/tmp/lantern`, replaces `/usr/local/bin/lantern`, and restarts the service.
 
 Configure these repository secrets:
 

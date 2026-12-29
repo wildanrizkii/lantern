@@ -1,3 +1,3 @@
-module b860h-panel
+module lantern
 
 go 1.24

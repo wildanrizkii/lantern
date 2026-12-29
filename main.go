@@ -86,7 +86,7 @@ func main() {
 		return
 	}
 
-	dataDir := envOr("PANEL_DATA_DIR", "/mnt/storage/apps/b860h-panel")
+	dataDir := envOr("PANEL_DATA_DIR", "/var/lib/lantern")
 	cfg := Config{
 		ListenAddr:  envOr("PANEL_ADDR", ":8095"),
 		DataDir:     dataDir,

@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Cloud, Copy, Cpu, KeyRound, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { copyToClipboard } from "../../lib/utils";
-import type { NodeRole, NodeSummary } from "../../types";
+import type { FleetResponse, NodeRole, NodeSummary } from "../../types";
 import { buildAgentSnippet } from "../../lib/agent";
 import { Button } from "../ui/Button";
 import { Dialog, DialogContent } from "../ui/Dialog";
@@ -184,6 +185,7 @@ export function DeleteNodeDialog({
   onClose: () => void;
   onDeleted: (deletedId: string) => void;
 }) {
+  const queryClient = useQueryClient();
   const [deleting, setDeleting] = useState(false);
 
   const handleConfirm = async () => {
@@ -193,6 +195,11 @@ export function DeleteNodeDialog({
       const res = await fetch(`/api/nodes/${encodeURIComponent(node.id)}`, { method: "DELETE" });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(body.error || "Failed to remove node");
+      queryClient.setQueryData<FleetResponse>(["fleet"], (prev) =>
+        prev
+          ? { ...prev, nodes: prev.nodes.filter((n) => n.summary.id !== node.id) }
+          : prev
+      );
       toast.success(`Node "${node.name}" removed.`);
       onClose();
       onDeleted(node.id);
@@ -244,6 +251,7 @@ export function EditNodeDialog({
   onTokenIssued: (nodeId: string, token: string) => void;
   onRequestDelete?: (node: NodeSummary) => void;
 }) {
+  const queryClient = useQueryClient();
   const [editName, setEditName] = useState("");
   const [editRole, setEditRole] = useState<NodeRole>("vps");
   const [saving, setSaving] = useState(false);
@@ -270,6 +278,20 @@ export function EditNodeDialog({
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(body.error || "Failed to update node");
+      const nextName = typeof body.name === "string" && body.name ? body.name : editName.trim();
+      const nextRole = (body.role === "stb" || body.role === "vps" ? body.role : editRole) as NodeRole;
+      queryClient.setQueryData<FleetResponse>(["fleet"], (prev) =>
+        prev
+          ? {
+              ...prev,
+              nodes: prev.nodes.map((n) =>
+                n.summary.id === node.id
+                  ? { ...n, summary: { ...n.summary, name: nextName, role: nextRole } }
+                  : n
+              ),
+            }
+          : prev
+      );
       toast.success("Node settings updated.");
       onChanged();
       if (node.is_local) onClose();

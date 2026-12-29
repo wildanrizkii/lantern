@@ -108,7 +108,9 @@ export function Select({
         <span className="flex min-w-0 items-center gap-1.5">
           {selectedOption?.icon}
           <span className="truncate leading-4">
-            <SelectPrimitive.Value placeholder={placeholder} />
+            <SelectPrimitive.Value placeholder={placeholder}>
+              {selectedOption?.label}
+            </SelectPrimitive.Value>
           </span>
         </span>
         <SelectPrimitive.Icon asChild>

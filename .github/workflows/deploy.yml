@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: deploy-b860h-panel
+  group: deploy-lantern
   cancel-in-progress: false
 
 jobs:
@@ -42,7 +42,7 @@ jobs:
           CGO_ENABLED: "0"
         run: |
           mkdir -p dist
-          GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o dist/b860h-panel-linux-arm64 .
+          GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o dist/lantern-linux-arm64 .
           GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/lantern-agent-linux-amd64 .
           ls -lh dist/
 
@@ -76,8 +76,8 @@ jobs:
           ssh-keyscan -p "$PORT" -H "$HOST" >> ~/.ssh/known_hosts 2>/dev/null || true
 
           scp -P "$PORT" -i ~/.ssh/id_deploy -o StrictHostKeyChecking=accept-new \
-            dist/b860h-panel-linux-arm64 "${USER}@${HOST}:/tmp/b860h-panel"
+            dist/lantern-linux-arm64 "${USER}@${HOST}:/tmp/lantern"
 
           ssh -p "$PORT" -i ~/.ssh/id_deploy -o StrictHostKeyChecking=accept-new \
             "${USER}@${HOST}" \
-            'mv -f /tmp/b860h-panel /usr/local/bin/b860h-panel && chmod +x /usr/local/bin/b860h-panel && systemctl restart b860h-panel && systemctl is-active b860h-panel'
+            'mv -f /tmp/lantern /usr/local/bin/lantern && chmod +x /usr/local/bin/lantern && systemctl restart lantern && systemctl is-active lantern'

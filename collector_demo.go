@@ -70,7 +70,7 @@ func demoProcesses() []ProcessInfo {
 		{PID: 814, User: "root", CPUPct: 2.1, MemPct: 4.8, MemRSSB: 98 * 1024 * 1024, Command: "dockerd"},
 		{PID: 1188, User: "root", CPUPct: 1.4, MemPct: 1.5, MemRSSB: 31 * 1024 * 1024, Command: "beszel"},
 		{PID: 622, User: "root", CPUPct: 0.9, MemPct: 2.3, MemRSSB: 47 * 1024 * 1024, Command: "containerd"},
-		{PID: 2015, User: "root", CPUPct: 0.6, MemPct: 0.9, MemRSSB: 18 * 1024 * 1024, Command: "b860h-panel"},
+		{PID: 2015, User: "root", CPUPct: 0.6, MemPct: 0.9, MemRSSB: 18 * 1024 * 1024, Command: "lantern"},
 		{PID: 405, User: "root", CPUPct: 0.3, MemPct: 0.6, MemRSSB: 12 * 1024 * 1024, Command: "systemd-journald"},
 		{PID: 950, User: "root", CPUPct: 0.2, MemPct: 1.1, MemRSSB: 22 * 1024 * 1024, Command: "tailscaled"},
 	}
